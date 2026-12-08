@@ -47,6 +47,15 @@ import { fmtUtcDateTime } from '@/lib/format'
 import type { ChartBar, ChartTimeframe, Execution, ImportBatch, OrderType, Trade, TradeDirection, TradeEvent } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
+// Whole-hour offsets plus fractional offsets in current civil use.
+const TRADE_TIME_OFFSETS = [...Array.from({ length: 27 }, (_, i) => (i - 12) * 60), -570, -210, -150, 210, 270, 330, 345, 390, 525, 570, 630, 765, 825]
+  .sort((a, b) => a - b)
+  .map((minutes) => {
+    const abs = Math.abs(minutes)
+    const clock = String(Math.floor(abs / 60)).padStart(2, '0') + ':' + String(abs % 60).padStart(2, '0')
+    return { minutes, label: minutes === 0 ? 'UTC' : 'UTC' + (minutes < 0 ? '−' : '+') + clock }
+  })
+
 const STEPS = ['选择归属', '上传文件', '归组预览', '完成'] as const
 
 /** 导入结果页的 Case 关联行状态 */
@@ -63,7 +72,7 @@ const fileSlots = [
     key: 'trades',
     icon: FileSpreadsheet,
     title: '① 交易记录',
-    desc: 'TradingView 导出的做单记录（CSV/Excel）：编号、类型、信号、日期时间、价格、数量；有订单类型 / 手续费列则一并采用（否则按账户 Taker/Maker 费率事后计提）',
+    desc: '回放交易请选择「交易历史」CSV；也支持含进出场记录的策略测试 Excel。',
     required: true,
     mockName: 'BTCUSDT_trades_2026-02.csv',
   },
@@ -161,6 +170,7 @@ export default function ImportPage() {
   const [periodId, setPeriodId] = useState('')
   const [symbolId, setSymbolId] = useState('')
   const [files, setFiles] = useState<Partial<Record<SlotKey, File>>>({})
+  const [tradeUtcOffset, setTradeUtcOffset] = useState('0')
   const [chartTimeframe, setChartTimeframe] = useState<ChartTimeframe>('5m')
   const [proposedTrades, setProposedTrades] = useState<ProposedTrade[]>([])
   const [selectedTradeIds, setSelectedTradeIds] = useState<string[]>([])
@@ -214,7 +224,7 @@ export default function ImportPage() {
         // 回到上一步再前进且成交文件没换时，保留 step2 的手动归组/勾选调整——
         // 重新 parse 会把一切重置回自动归组，无警告地丢掉用户的修改
         if (parsedTradesFile !== files.trades) {
-          const rows = await parseTradingViewRows(files.trades as File)
+          const rows = await parseTradingViewRows(files.trades as File, Number(tradeUtcOffset))
           const grouped = groupRows(rows)
           setProposedTrades(grouped)
           const maxSeq = trades.reduce((max, trade) => Math.max(max, trade.seq), 0)
@@ -232,7 +242,9 @@ export default function ImportPage() {
         // （归组保留），但这里必须重解析——否则上一次的旧 chartBars/referenceImage
         // 会被当成新文件的内容静默写进导入的 Trade
         if (parsedChartFile !== (files.chart ?? null)) {
-          setChartBars(files.chart ? await parseChartBars(files.chart) : [])
+          const bars = files.chart ? await parseChartBars(files.chart) : []
+          if (files.chart && !bars.length) throw new Error('未找到 K 线。请选择包含时间和开高低收的图表数据。')
+          setChartBars(bars)
           setChartEvents(files.chart ? await parseChartEvents(files.chart) : [])
           setParsedChartFile(files.chart ?? null)
         }
@@ -569,6 +581,21 @@ export default function ImportPage() {
                       >
                         选择文件
                       </Button>
+                    )}
+                    {slot.key === 'trades' && (
+                      <label className="flex items-center gap-2 pt-1 text-xs text-muted-foreground">
+                        成交时间（导出时区）
+                        <select
+                          className="rounded-md border bg-background px-2 py-1 text-foreground"
+                          value={tradeUtcOffset}
+                          onChange={(event) => {
+                            setTradeUtcOffset(event.target.value)
+                            setParsedTradesFile(null)
+                          }}
+                        >
+                          {TRADE_TIME_OFFSETS.map(({ minutes, label }) => <option key={minutes} value={minutes}>{label}</option>)}
+                        </select>
+                      </label>
                     )}
                     {slot.key === 'chart' && (
                       <div className="flex items-center gap-2 pt-1">

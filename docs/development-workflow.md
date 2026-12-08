@@ -58,7 +58,7 @@ pnpm tauri build --no-bundle
 ./src-tauri/target/release/cairn
 ```
 
-From outside the shell you can launch it with `nix develop path:./nix --command ./src-tauri/target/release/cairn`. The shell supplies the dynamically loaded tray library.
+From outside the shell you can launch it with `nix develop path:./nix --command ./src-tauri/target/release/cairn`. The shell supplies the dynamically loaded tray library and the GTK/GSettings schema directories needed by native file choosers. Desktop launchers should enter this shell as well.
 
 WebKitGTK 2.54 can miscalculate page layout and canvas size if GTK reports an unset font DPI. On Linux, Cairn initializes GTK and supplies 96 DPI when no valid value is available, before creating its WebView.
 

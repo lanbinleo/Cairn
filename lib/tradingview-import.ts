@@ -45,7 +45,7 @@ const FIELD_ALIASES = {
   time: ['Date/Time', 'Date Time', 'Time', '时间', '日期时间', '日期和时间', '成交时间'],
   price: ['Price', '价格', '价格 USDT', '价格 USD', '成交价'],
   quantity: ['Qty', 'Quantity', '数量', '大小（数量）', '大小 (数量)', '合约', 'Contracts'],
-  commission: ['Commission', '手续费', '佣金', '佣金费用'],
+  commission: ['Commission', '手续费', '佣金', '佣金费用', '手续费 USD', 'Commission USD'],
 }
 
 const CHART_FIELD_ALIASES = {
@@ -102,11 +102,12 @@ function valueByAliases(row: Record<string, unknown>, aliases: string[]) {
 }
 
 function toNumber(value: unknown) {
+  if (value == null || String(value).trim() === '') return null
   const n = Number(String(value ?? '').replace(/,/g, '').trim())
   return Number.isFinite(n) ? n : null
 }
 
-function numberToTime(value: number) {
+function numberToTime(value: number, offsetMinutes: number) {
   // 时间轴护栏：1990–2100 之外视为无效。xlsx 序列可解出 9999 年之类的「有效」
   // epoch，纯数字巨值也会静默把导入窗口拉到数千年后且无警告
   const validEpoch = (ms: number | null) =>
@@ -115,22 +116,24 @@ function numberToTime(value: number) {
   if (value > 1_000_000_000) return validEpoch(value * 1000)
   const parsed = xlsx.SSF.parse_date_code(value)
   if (parsed) {
-    return validEpoch(Date.UTC(parsed.y, parsed.m - 1, parsed.d, parsed.H, parsed.M, Math.floor(parsed.S)))
+    return validEpoch(Date.UTC(parsed.y, parsed.m - 1, parsed.d, parsed.H, parsed.M, Math.floor(parsed.S)) - offsetMinutes * 60_000)
   }
   return null
 }
 
-function toTime(value: unknown) {
+function toTime(value: unknown, offsetMinutes = 0) {
   if (typeof value === 'number') {
-    return numberToTime(value)
+    return numberToTime(value, offsetMinutes)
   }
   const raw = String(value ?? '').trim()
   if (!raw) return null
-  if (/^\d+(\.\d+)?$/.test(raw)) return numberToTime(Number(raw))
-  const normalized = raw.includes('T') ? raw : raw.replace(' ', 'T')
-  const withZone = /Z$|[+-]\d\d:?\d\d$/.test(normalized) ? normalized : `${normalized}Z`
-  const ms = Date.parse(withZone)
-  return Number.isFinite(ms) ? ms : null
+  if (/^\d+(\.\d+)?$/.test(raw)) return numberToTime(Number(raw), offsetMinutes)
+  const date = raw.replace(/^(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日\s*/, (_, y, m, d) =>
+    y + '-' + m.padStart(2, '0') + '-' + d.padStart(2, '0') + ' ')
+  const normalized = date.trim().replace(/^(\d{4}-\d{2}-\d{2})\s+(\d{1,2}):/, (_, day, hour) => day + 'T' + hour.padStart(2, '0') + ':')
+  const zoned = /Z$|[+-]\d\d:?\d\d$/i.test(normalized)
+  const ms = Date.parse(zoned ? normalized : normalized + 'Z')
+  return Number.isFinite(ms) ? ms - (zoned ? 0 : offsetMinutes * 60_000) : null
 }
 
 function rowsFromFirstMatchingSheet(workbook: XLSX.WorkBook, required: Array<Array<string>>) {
@@ -218,9 +221,24 @@ export function inferOrderType(signal?: string, rawOrderType?: string): OrderTyp
   return 'market'
 }
 
-export async function parseTradingViewRows(file: File): Promise<RawImportRow[]> {
+async function readWorkbook(file: File) {
   const buffer = await file.arrayBuffer()
-  const workbook = xlsx.read(buffer, { type: 'array', cellDates: false })
+  if (/\.csv$/i.test(file.name)) {
+    // TradingView exports UTF-8 with or without a BOM. Keep dates and IDs as text.
+    const text = new TextDecoder('utf-8', { fatal: true })
+    try {
+      return xlsx.read(text.decode(buffer), { type: 'string', raw: true })
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error
+      // Older spreadsheets may use a legacy code page. Let SheetJS read those bytes.
+    }
+  }
+  return xlsx.read(buffer, { type: 'array', cellDates: false })
+}
+
+export async function parseTradingViewRows(file: File, offsetMinutes = 0): Promise<RawImportRow[]> {
+  if (file.size === 0) throw new Error('文件为空。请从回放交易中导出「交易历史」。')
+  const workbook = await readWorkbook(file)
   const rows = rowsFromFirstMatchingSheet(workbook, [
     FIELD_ALIASES.type,
     FIELD_ALIASES.time,
@@ -228,11 +246,14 @@ export async function parseTradingViewRows(file: File): Promise<RawImportRow[]> 
     FIELD_ALIASES.quantity,
   ])
 
-  return rows.flatMap((row, index) => {
+  if (rows[0] && ('买/卖' in rows[0] || 'Side' in rows[0]) && ('状态' in rows[0] || 'Status' in rows[0])) {
+    throw new Error('这是订单列表。请从回放交易中导出「交易历史」，用实际进出场记录导入。')
+  }
+  const executions = rows.flatMap((row, index) => {
     const type = String(valueByAliases(row, FIELD_ALIASES.type) ?? '').trim()
     const rawOrderType = String(valueByAliases(row, FIELD_ALIASES.orderType) ?? '').trim()
     const signal = String(valueByAliases(row, FIELD_ALIASES.signal) ?? '').trim()
-    const time = toTime(valueByAliases(row, FIELD_ALIASES.time))
+    const time = toTime(valueByAliases(row, FIELD_ALIASES.time), offsetMinutes)
     const price = toNumber(valueByAliases(row, FIELD_ALIASES.price))
     const quantity = toNumber(valueByAliases(row, FIELD_ALIASES.quantity))
     if (!type || time == null || price == null || quantity == null || quantity <= 0) return []
@@ -250,11 +271,12 @@ export async function parseTradingViewRows(file: File): Promise<RawImportRow[]> 
       commission: commission != null && Number.isFinite(commission) && commission !== 0 ? commission : undefined,
     }]
   })
+  if (!executions.length) throw new Error('未找到成交记录。请选择包含进出场类型、时间、价格和数量的交易历史。')
+  return executions
 }
 
 export async function parseChartBars(file: File): Promise<ChartBar[]> {
-  const buffer = await file.arrayBuffer()
-  const workbook = xlsx.read(buffer, { type: 'array', cellDates: false })
+  const workbook = await readWorkbook(file)
   const rows = rowsFromFirstMatchingSheet(workbook, [
     CHART_FIELD_ALIASES.time,
     CHART_FIELD_ALIASES.open,
@@ -283,8 +305,7 @@ export async function parseChartBars(file: File): Promise<ChartBar[]> {
 }
 
 export async function parseChartEvents(file: File): Promise<ParsedChartEvent[]> {
-  const buffer = await file.arrayBuffer()
-  const workbook = xlsx.read(buffer, { type: 'array', cellDates: false })
+  const workbook = await readWorkbook(file)
   const rows = rowsFromFirstMatchingSheet(workbook, [CHART_FIELD_ALIASES.time])
   const sorted = rows
     .map((row, index) => ({ row, index, time: toTime(valueByAliases(row, CHART_FIELD_ALIASES.time)) }))

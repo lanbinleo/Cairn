@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { groupRows, type RawImportRow } from './tradingview-import'
+import { groupRows, parseTradingViewRows, parseChartBars, type RawImportRow } from './tradingview-import'
 
 const T = 1_700_000_000_000
 
@@ -46,5 +46,37 @@ describe('groupRows 同毫秒比较器', () => {
     expect(proposed).toHaveLength(1)
     // 全序：开多(entry) → Funding → 平多(exit)
     expect(proposed[0]?.executions.map((execution) => execution.price)).toEqual([100, 0, 110])
+  })
+})
+
+
+describe('TradingView Replay CSV', () => {
+  const csv = (rows: string[]) => new File([rows.join('
+')], 'example.csv')
+  const header = '交易编号,类型,日期和时间,价格,大小（数量）,手续费 USD'
+  const epoch = Date.UTC(2004, 6, 14, 6, 12)
+
+  it('converts a zone-free UTF-8 fill and preserves explicit UTC and epoch times', async () => {
+    const rows = await parseTradingViewRows(csv([header,
+      'example-A,多头进场,2004年7月14日 11:42,300,3,2',
+      'example-A,多头出场,2004年7月14日 12:42,320,3,',
+      'example-B,多头进场,2004-07-14T06:12:00Z,310,7,',
+      ['example-B', '多头出场', epoch / 1000, 330, 7, ''].join(','),
+    ]), 330)
+    expect(rows.map(r => r.time)).toEqual([epoch, epoch + 3_600_000, epoch, epoch])
+    expect(rows[0].commission).toBe(2)
+  })
+
+  it('identifies order lists and empty positions', async () => {
+    await expect(parseTradingViewRows(csv(['买/卖,状态,类型,成交价', '买入,已取消,限价,']))).rejects.toThrow('订单列表')
+    await expect(parseTradingViewRows(csv([]))).rejects.toThrow('文件为空')
+  })
+
+  it('skips incomplete bars and leaves absent EMA values unset', async () => {
+    const bars = await parseChartBars(csv(['time,open,high,low,close',
+      [epoch / 1000, 300, 350, 250, 320].join(','),
+      [epoch / 1000 + 60, '', 350, 250, 320].join(','),
+    ]))
+    expect(bars).toEqual([{ time: epoch, open: 300, high: 350, low: 250, close: 320, ema20: undefined }])
   })
 })

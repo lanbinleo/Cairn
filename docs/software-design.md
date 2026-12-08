@@ -179,7 +179,7 @@ TradingView import supports:
 - TradingView trade numbers are preserved as source references, but overlapping TradingView pairs may share one Cairn Trade.
 - Partial exits become `scale-out`; the exit that closes the simulated position becomes `exit`.
 - Import preview warns when an exit has no matching simulated position or exits more quantity than the current simulated position.
-- UTC time parsing from Excel serials, ISO strings, Unix seconds, or Unix milliseconds.
+- Replay Trading uses the Trade History export for fills. The Orders export includes cancellations and Positions can be empty. Select the export’s UTC offset for zone-free trade times, including Chinese calendar text and Excel serials. Explicit ISO offsets and Unix timestamps are absolute. Chart timestamps keep their existing UTC interpretation.
 - Order type inference from order type + signal text.
 - Optional Commission / 手续费 / 佣金 column (0.3.7): per-row actual fee amounts become Execution `feeOverride`; a present-but-zero value counts as "no data" and falls back to account-rate estimation.
 - Source row preservation through `sourceRef`.
