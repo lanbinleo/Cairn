@@ -38,4 +38,5 @@ Cairn is a local-first desktop app for trade journaling and review. It uses Reac
 - Check frontend changes with `pnpm typecheck`, `pnpm test`, and `pnpm build`. Check native changes with `cargo test --locked --manifest-path src-tauri/Cargo.toml`.
 - Build the local executable on NixOS with `pnpm tauri build --no-bundle`. Use `pnpm tauri:build:local` for local Windows installers.
 - Run `git diff --check` and read through docs-only changes. Use targeted desktop checks when native startup or behavior changes.
+- The Windows release workflow builds installers for signing on the release machine.
 - Follow the release checklist and `docs/release-x.y.z.md` for the version. Update all version surfaces together and run `pnpm release:check x.y.z` on Windows. Group requested commits by intent with Conventional Commits.

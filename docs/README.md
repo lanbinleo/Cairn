@@ -17,6 +17,7 @@ Cairn is a local-first desktop app for personal trade journaling and review. It 
 | [0.1.2 Release Notes](./release-0.1.2.md) | Trade execution management, chart-data coverage, tag normalization, and dialog safety |
 | [0.1.1 Release Notes](./release-0.1.1.md) | Logo refresh, automatic local backups, release metadata, and operational notes |
 | [Backup Format](./backup-format.md) | Local JSON and WebDAV archive versions, compatibility and retention |
+| [0.4.1 Release Notes](./release-0.4.1.md) | Account evaluation, TradingView replay import and the NixOS file chooser |
 | [0.4.0 Release Notes](./release-0.4.0.md) | Daily WebDAV backups and cross-device restore |
 
 ## Maintenance Rules

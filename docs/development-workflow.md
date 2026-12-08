@@ -209,6 +209,8 @@ The app ships with the Tauri updater: Settings → 关于 → 检查更新 pulls
 9. Push the version branch and open a pull request into `main`.
 10. After merge, create an annotated tag from `main`, for example `v0.1.1`.
 
+For a build from Linux, the Windows release workflow runs the checks and packages the NSIS and MSI installers on a Windows runner. Download the artifact for the reviewed release commit and sign the installers locally with the existing updater key. Publish the NSIS signature in the same Windows update manifest described above. The NixOS x86_64 bundle includes the executable, the pinned nix/ flake and a launcher that enters its shell.
+
 ## Definition of Done
 
 - Requested behavior is implemented.
