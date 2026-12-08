@@ -165,6 +165,28 @@ export default function AccountDetailPage() {
         </CardContent>
       </Card>
 
+      <Card>
+        <CardHeader><CardTitle className="text-base">评估范围</CardTitle></CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          <label className="flex items-center justify-between gap-4 text-sm font-medium" htmlFor="account-case-library">
+            纳入案例库
+            <Switch
+              id="account-case-library"
+              checked={account.includeInCaseLibrary ?? true}
+              onCheckedChange={(checked) => updateAccount(account.id, { includeInCaseLibrary: checked })}
+            />
+          </label>
+          <label className="flex items-center justify-between gap-4 text-sm font-medium" htmlFor="account-pnl-evaluation">
+            纳入总览 PnL 评估
+            <Switch
+              id="account-pnl-evaluation"
+              checked={account.includeInPnlEvaluation ?? true}
+              onCheckedChange={(checked) => updateAccount(account.id, { includeInPnlEvaluation: checked })}
+            />
+          </label>
+        </CardContent>
+      </Card>
+
       {/* 手续费开关收在折叠区（0.3.7）：临时对比毛/净口径用，平时不打扰 */}
       <Card>
         <CardHeader>

@@ -49,7 +49,7 @@ Detailed per-file map of the codebase. AGENTS.md carries only the top-level orie
 ## Pages (`app/`)
 
 - `page.tsx`: dashboard.
-- `accounts/page.tsx`: account list. `accounts/[accountId]/page.tsx`: account detail. `accounts/[accountId]/periods/[periodId]/page.tsx`: period detail.
+- `accounts/page.tsx`: account list. `accounts/[accountId]/page.tsx`: account detail, including the independent Cases library and dashboard PnL participation switches. `accounts/[accountId]/periods/[periodId]/page.tsx`: period detail.
 - `trades/page.tsx`: trade list. `trades/new/page.tsx`: manual creation. `trades/[tradeId]/page.tsx`: trade detail — tabs 复盘/案例/评估 (keys stay `overview`/`case`/`trade`, default 复盘): 复盘 = chart (case markers clickable, 轨迹线/入场线 toggles) + 时间线 + sidebar (标签 / 结果 PnL·R·过程分(未评分→去评分链接)·均价·时长 / 交易备注常显 / 元信息 / Case 单行链接); 案例 = binding panel + `CaseSummaryCard` (generation entry) + AI 补录建议 + AI 标签建议 + shared timeline; 评估 = 结果事实 (+风险网格, R 口径 ⓘ) + 计划 vs 实际 (偏差列) + 过程分.
 - `cases/page.tsx`: Case list/filter/create. `cases/[caseId]/page.tsx`: Case detail — Case 概要, AI 总结 (`CaseSummaryCard`, compact when bound), 新增 Card 表单（BAR 可留空自动提取）, 心路历程（含全部识别、AI 拟题、移动 Card、编辑原文/AI 重写/AI 校对、删除 Card、AI 识别与落款行）, sidebar AI 找 Trade + Trade Binding.
 - `data/page.tsx`: chart data import, coverage, candle library.

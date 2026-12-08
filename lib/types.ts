@@ -19,6 +19,9 @@ export interface Account {
   makerFeePct?: number
   /** 临时关闭手续费（0.3.7）：费率保留，全部统计回到毛口径；删除即恢复净额 */
   feesDisabled?: boolean
+  /** 旧账户缺省时两项均参与。 */
+  includeInCaseLibrary?: boolean
+  includeInPnlEvaluation?: boolean
   note?: string
   /** 当前权益快照（initialBalance + 已平仓 PnL；派生数据，交易变化后由前端重算） */
   equity?: number

@@ -58,6 +58,8 @@ Shared:
 
 An Account is a trading environment or ledger, not necessarily a broker account. It contains initial balance, currency, `kind` (`backtest` or `live`), optional fee rates `takerFeePct` / `makerFeePct` (percentage numbers: `0.05` = 0.05%; missing or 0 = no fee, see Metrics), and `feesDisabled` (0.3.7) — a temporary switch that returns stats to gross while keeping the rate config (toggle in the collapsed 手续费 section on the account detail page).
 
+Account detail has two independent switches. Missing values default to enabled. `includeInCaseLibrary` controls the Cases list, its filters, and its creation dialog. `includeInPnlEvaluation` controls the dashboard totals, equity curves, and recent activity. Both apply to historical and future records. Account, Period, and Trade detail retain their ledger values and Case bindings when the account is excluded.
+
 ### Period
 
 A Period is a user-created collection of trades under an Account. It has chart-time range and optional real-time range. Import order does not need to match chart time.

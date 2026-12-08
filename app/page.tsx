@@ -17,7 +17,11 @@ import { feeRatesForAccount, feeRatesResolverFor } from '@/lib/fee'
 import { fmtMoney, fmtPct, fmtDateRange } from '@/lib/format'
 
 export default function DashboardPage() {
-  const { accounts, periods, trades } = useCairn()
+  const state = useCairn()
+  const accounts = state.accounts.filter((account) => account.includeInPnlEvaluation !== false)
+  const accountIds = new Set(accounts.map((account) => account.id))
+  const trades = state.trades.filter((trade) => accountIds.has(trade.accountId))
+  const periods = state.periods.filter((period) => accountIds.has(period.accountId))
   const totalInitial = accounts.reduce((s, a) => s + a.initialBalance, 0)
   const stats = computeStats(trades, totalInitial, feeRatesResolverFor(accounts))
   const totalEquity = totalInitial + stats.totalPnl
@@ -31,7 +35,7 @@ export default function DashboardPage() {
 
   return (
     <div className="flex flex-col gap-6 p-6 lg:p-8">
-      <PageHeader title="总览" description="所有账户的整体表现一览" />
+      <PageHeader title="总览" description={accounts.length === state.accounts.length ? '所有账户的整体表现一览' : '已纳入 PnL 评估的账户表现'} />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
@@ -61,7 +65,7 @@ export default function DashboardPage() {
         />
       </div>
 
-      <EquitySection />
+      <EquitySection accounts={accounts} trades={trades} hasAccounts={state.accounts.length > 0} />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
         <Card className="lg:col-span-2">
