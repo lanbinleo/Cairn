@@ -129,6 +129,52 @@ describe('computeTradeMetrics 手续费净额', () => {
     expect(m.fees).toBeCloseTo(0.5, 10)
     expect(m.pnl).toBeCloseTo(-0.5, 10)
   })
+
+  it('hasExitFill：exitTime 对未平仓恒 > 0，「是否平过仓」只认出场侧 fill', () => {
+    const openTrade = mkTrade({
+      status: 'open',
+      executions: [ex({ action: 'entry', orderType: 'market', time: 100, price: 100, quantity: 10 })],
+    })
+    const openMetrics = computeTradeMetrics(openTrade)
+    // exitTime 回退为末笔入场时间——恒 > 0 但并不代表平过仓
+    expect(openMetrics.exitTime).toBe(100)
+    expect(openMetrics.hasExitFill).toBe(false)
+
+    const closed = mkTrade({
+      executions: [
+        ex({ action: 'entry', orderType: 'market', time: 0, price: 100, quantity: 10 }),
+        ex({ action: 'exit', orderType: 'limit', time: 10, price: 110, quantity: 10 }),
+      ],
+    })
+    expect(computeTradeMetrics(closed).hasExitFill).toBe(true)
+
+    const scaledOut = mkTrade({
+      status: 'open',
+      executions: [
+        ex({ action: 'entry', orderType: 'market', time: 0, price: 100, quantity: 10 }),
+        ex({ action: 'scale-out', orderType: 'limit', time: 5, price: 105, quantity: 4 }),
+      ],
+    })
+    // 部分减仓也算「有出场侧 fill」——均价与时间都是真实成交
+    expect(computeTradeMetrics(scaledOut).hasExitFill).toBe(true)
+  })
+
+  it('与入场 fill 同毫秒的止损动作计入分段实际风险（与 finalStop 同口径）', () => {
+    const trade = mkTrade({
+      initialStopLoss: 99,
+      executions: [
+        ex({ action: 'entry', orderType: 'market', time: 0, price: 100, quantity: 10 }),
+        // 移止损与第二笔加仓同毫秒：finalStop（<=）把它算成最终止损，
+        // 旧分段口径（严格 <）却不让第二笔入场用它——同一动作两套口径
+        ex({ action: 'stop-moved', orderType: 'stop-loss', time: 20, price: 105, quantity: 0 }),
+        ex({ action: 'entry', orderType: 'market', time: 20, price: 106, quantity: 10 }),
+      ],
+    })
+    const m = computeTradeMetrics(trade)
+    expect(m.finalStop).toBe(105)
+    // 两段：|100-99|×10 + |106-105|×10 = 20（旧口径第二段用 99 → 80）
+    expect(m.actualRisk).toBeCloseTo(20, 10)
+  })
 })
 
 describe('computeStats / 曲线净额与费率追溯', () => {

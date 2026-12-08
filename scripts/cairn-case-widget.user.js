@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Cairn 记一笔
 // @namespace    cairn
-// @version      0.3.4
+// @version      0.3.5
 // @description  TradingView 悬浮记录浮窗：口述或打字记录交易思考，实时写入本地 Cairn（127.0.0.1 本地 API）
 // @author       Cairn
 // @match        https://*.tradingview.com/*
@@ -69,6 +69,9 @@
     // 成功或文本变化后作废）。后端超时上限 90s×2（网络类失败重试一次）。
     lastBatchRequest: null, // { text, id }
     missingFieldsTick: 0,
+    // 刷新过期守卫的序号：cases / cards 各自递增，响应落地时序号已变即丢弃
+    casesTick: 0,
+    cardsTick: 0,
   };
 
   const PHASE_META = {
@@ -488,8 +491,10 @@
   #cairn-cw-wrap #cw-preview-check { accent-color: var(--bar-num); margin: 0; width: 13px; height: 13px; cursor: pointer; }
   #cairn-cw-wrap #cw-preview-check:disabled { opacity: 0.35; cursor: default; }
 
-  /* 拆分预览模态框：全屏遮罩 + 居中面板，z 高于浮窗本体 */
-  #cairn-cw-wrap #cw-split-modal { display: none; position: fixed; inset: 0; z-index: 60; align-items: center; justify-content: center; padding: 24px; background: rgba(0, 0, 0, 0.45); }
+  /* 拆分预览模态框：全屏遮罩 + 居中面板。z 必须高于 #cw-dock（2147483000）——
+     二者是 .cw-root 下的兄弟节点且宿主不产生层叠上下文，遮罩低于 dock 时
+     主面板（Case 下拉/提交按钮）在模态期间仍然可点，分段会落进错误的 Case */
+  #cairn-cw-wrap #cw-split-modal { display: none; position: fixed; inset: 0; z-index: 2147483100; align-items: center; justify-content: center; padding: 24px; background: rgba(0, 0, 0, 0.45); }
   #cairn-cw-wrap #cw-split-modal.show { display: flex; }
   #cairn-cw-wrap #cw-sm-panel { display: flex; flex-direction: column; width: min(460px, 90vw); max-height: 78vh; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-panel); }
   #cairn-cw-wrap #cw-sm-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--border); font-weight: 600; }
@@ -984,8 +989,17 @@
   }
 
   async function refreshCases() {
+    const tick = ++state.casesTick;
     try {
       const res = await api('GET', '/cases', null);
+      if (tick !== state.casesTick) return; // 期间已发出更新的刷新：旧响应丢弃
+      if (res.status === 401) {
+        // Token 失效要浮出来：静默返回会让用户到提交时才看到「无法连接」，
+        // 把过期误判成网络问题
+        state.connected = false;
+        showToast('Token 无效，点 ⚙ 更新设置', 'err');
+        return;
+      }
       if (res.status !== 200 || !res.json) return;
       state.cases = ((res.json.cases) || [])
         .slice()
@@ -1006,8 +1020,13 @@
       renderCards();
       return;
     }
+    const tick = ++state.cardsTick;
+    const caseId = state.caseId; // 请求发出时的目标 Case
     try {
-      const res = await api('GET', '/cases/' + encodeURIComponent(state.caseId) + '/cards', null);
+      const res = await api('GET', '/cases/' + encodeURIComponent(caseId) + '/cards', null);
+      // 过期守卫：期间切了 Case（慢响应会把 B 的卡盖进 C 的面板），或已发出更新的
+      // 刷新（打开面板时的旧快照会盖掉刚提交 unshift 进列表的卡）——都丢弃
+      if (tick !== state.cardsTick || caseId !== state.caseId) return;
       if (res.status !== 200 || !res.json) return;
       state.cards = ((res.json.cards) || [])
         .slice()
@@ -1302,10 +1321,16 @@
   // 批量/手动拆卡落卡后的共用收尾：前插列表、fresh 高亮、清输入、entry 完整性提示
   function finishBatchCreate(cards, payload) {
     state.lastBatchRequest = null;
-    state.cards = [...cards].reverse().concat(state.cards);
-    renderCards();
-    const first = $('card-list').firstElementChild;
-    if (first) first.classList.add('fresh');
+    // 防御：落卡的 Case 与面板当前 Case 不一致（模态会话固化了 caseId）时，
+    // 不把别家的卡前插进当前列表，刷新拿真实状态
+    if (!payload.caseId || payload.caseId === state.caseId) {
+      state.cards = [...cards].reverse().concat(state.cards);
+      renderCards();
+      const first = $('card-list').firstElementChild;
+      if (first) first.classList.add('fresh');
+    } else {
+      void refreshCards();
+    }
     $('card-input').value = '';
     $('bar-input').value = '';
     // 降级为单卡（AI 不可用/覆盖率不过）时与单卡路径行为一致：entry 正则提示 + AI 轮询
@@ -1325,11 +1350,14 @@
     $('card-input').focus();
   }
 
-  // 手动拆卡落库（预览确认后）：无 AI 调用，30s 超时足够
+  // 手动拆卡落库（预览确认后）：无 AI 调用，30s 超时足够。
+  // Case 用预览会话固化的 caseId（拆的是那个 Case 语境下的话），不读确认时刻的
+  // live state——模态开着期间即使切了 Case 也不落错地方
   async function createBatchCards(rid, payload, segments) {
     const body = { phase: payload.phase, segments, clientRequestId: rid };
     if (payload.entryDecision) body.entryDecision = payload.entryDecision;
-    let res = await api('POST', '/cases/' + encodeURIComponent(state.caseId) + '/cards/batch-create', body, 30000);
+    const caseId = payload.caseId || state.caseId;
+    let res = await api('POST', '/cases/' + encodeURIComponent(caseId) + '/cards/batch-create', body, 30000);
     if (res.status === 404 || res.status === 405) {
       showToast('手动拆卡需要 Cairn 0.3.6+，请先更新应用', 'err');
       return null;
@@ -1431,7 +1459,8 @@
       let bar = null;
       const raw = String(seg.bar == null ? '' : seg.bar).trim();
       if (raw !== '') {
-        const n = parseInt(raw, 10);
+        // Number 而非 parseInt：parseInt('38.5') 会静默截成 38
+        const n = Number(raw);
         if (!Number.isInteger(n) || n < 1 || n > 1440) { showToast('BAR 序号需在 1–1440 之间', 'err'); return; }
         bar = n;
       }
@@ -1472,14 +1501,25 @@
     const previewMode = splitMode && $('preview-check').checked;
     const payload = { phase: state.phase, rawText: text };
     if (!splitMode) {
-      const manualBar = parseInt($('bar-input').value, 10);
-      if (Number.isInteger(manualBar) && manualBar > 0) payload.barRef = manualBar;
+      const barRaw = $('bar-input').value.trim();
+      if (barRaw) {
+        // Number 而非 parseInt（parseInt('38.5') 静默截成 38），与卡内编辑同口径
+        const n = Number(barRaw);
+        if (!Number.isInteger(n) || n < 1 || n > 1440) {
+          showToast('BAR 需为 1–1440 的整数', 'err');
+          return;
+        }
+        payload.barRef = n;
+      }
     }
     if (state.phase === 'entry') payload.entryDecision = state.entryDecision;
 
     // 批量语音拆卡（显式勾选）：直接拆分落库（流畅优先）；勾了「预览」则先出
     // 模态框给用户过目，确认才创建（保护体验，0.3.3）。拆错了用 ✎/✕ 修正或删除。
     const useBatch = splitMode;
+    // 幂等 id 此处统一取：单卡路径与「旧后端降级为单卡」路径共用（batch-split 走
+    // batchBody 的 clientRequestId，同源），超时重按命中后端幂等探针不再重复落卡
+    payload.id = batchRequestIdFor(text);
 
     const btn = $('submit-btn');
     state.busy = true;
@@ -1504,7 +1544,7 @@
           showToast((res.json && res.json.error) || '拆分失败', 'err');
           return;
         }
-        const rid = batchRequestIdFor(text);
+        const rid = payload.id;
         if (segments.length <= 1) {
           // 单段没有预览意义：与直接拆卡行为一致，立即保存
           const normalized = segments.map((s) => ({ text: String(s.text || '').trim(), barRef: s.barRef ?? null }));
@@ -1516,20 +1556,29 @@
           phase: payload.phase,
           rawText: text,
           entryDecision: payload.entryDecision,
+          // Case 固化进预览会话：确认落卡用它，不读确认时刻的 live state
+          caseId: state.caseId,
           rid,
           segments: segments.map((s) => ({ text: String(s.text || ''), bar: s.barRef ?? null })),
         });
         return;
       }
       if (useBatch) {
-        const batchBody = { phase: payload.phase, rawText: text, clientRequestId: batchRequestIdFor(text) };
+        const batchBody = { phase: payload.phase, rawText: text, clientRequestId: payload.id };
         if (payload.entryDecision) batchBody.entryDecision = payload.entryDecision;
         // 后端超时上限 90s×2 网络 + 修正轮 90s ≈ 270s——客户端超时必须更长，
         // 否则超时重发会在服务端排队后命中幂等探针之前就产生新请求（同文本复用 id 兜底）。
         let res = await api('POST', '/cases/' + encodeURIComponent(state.caseId) + '/cards/batch-split', batchBody, 300000);
         if (res.status === 404 || res.status === 405) {
+          // 旧后端降级为单卡：payload.id 已带上幂等 id，超时重发不再重复落卡
           res = await api('POST', '/cases/' + encodeURIComponent(state.caseId) + '/cards', payload);
           res = { status: res.status, json: res.json && res.json.id ? { cards: [res.json] } : res.json };
+        }
+        if (res.status === 409 && res.json && String(res.json.error || '').indexOf('soft-deleted') >= 0) {
+          // Cairn 0.3.9 起后端拒绝复活已删 id：删卡后重提同文本撞上就换新 id 重试
+          state.lastBatchRequest = null;
+          batchBody.clientRequestId = batchRequestIdFor(text);
+          res = await api('POST', '/cases/' + encodeURIComponent(state.caseId) + '/cards/batch-split', batchBody, 300000);
         }
         if (res.status === 401) {
           state.connected = false;
@@ -1546,10 +1595,15 @@
         return;
       }
 
-      // 单卡路径同样带幂等 id：响应超时后重按提交命中后端幂等探针返回同一张卡，
-      // 不再重复落卡（与拆卡的 clientRequestId 同模式；旧后端会忽略多出的 id 字段）
-      payload.id = batchRequestIdFor(text);
-      const res = await api('POST', '/cases/' + encodeURIComponent(state.caseId) + '/cards', payload);
+      // 单卡路径的幂等 id 已在前面统一赋值（payload.id）：响应超时后重按提交命中
+      // 后端幂等探针返回同一张卡，不再重复落卡（旧后端会忽略多出的 id 字段）
+      let res = await api('POST', '/cases/' + encodeURIComponent(state.caseId) + '/cards', payload);
+      if (res.status === 409 && res.json && String(res.json.error || '').indexOf('soft-deleted') >= 0) {
+        // Cairn 0.3.9 起后端拒绝复活已删 id（删卡后重提同样的话）：换新 id 重试一次
+        state.lastBatchRequest = null;
+        payload.id = batchRequestIdFor(text);
+        res = await api('POST', '/cases/' + encodeURIComponent(state.caseId) + '/cards', payload);
+      }
       if (res.status === 401) {
         state.connected = false;
         showToast('Token 无效', 'err');
@@ -1637,6 +1691,9 @@
       if (res.status === 200) {
         state.cards = state.cards.filter((c) => c.id !== id);
         if (state.editingCardId === id) state.editingCardId = '';
+        // 删掉的卡可能正是幂等 id 指向的卡：不清掉的话同文本重提会撞上
+        // 「已删除」的 409（0.3.9 起后端拒绝复活已删 id）
+        state.lastBatchRequest = null;
         renderCards();
         showToast('✓ 已删除');
       } else if (res.status === 404 || res.status === 405) {
@@ -1959,6 +2016,8 @@
   /* ================= 启动 ================= */
 
   function start() {
+    // 重复注入守卫：脚本管理器冲突/手动重装会出现双浮窗 + 两个按键拦截层抢提交键
+    if (document.getElementById('cairn-cw-wrap')) return;
     document.body.appendChild(host);
     renderPhasePills();
     renderCaseOptions();

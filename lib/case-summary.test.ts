@@ -77,4 +77,17 @@ describe('buildCaseSummaryContext', () => {
     expect(context).toContain('- 开仓 90873.76 ×2.9')
     expect(context).toContain('- 平仓 91046.87 ×2.9')
   })
+
+  it('持仓中 Trade 不输出「平仓 @ 0」的假事实（exitTime 回退恒 > 0）', () => {
+    const openTrade: Trade = {
+      ...trade,
+      status: 'open',
+      executions: [trade.executions[0]],
+    }
+    const context = buildCaseSummaryContext({ caseRecord, cards, trade: openTrade })
+    expect(context).toContain('Trade #19 做多 持仓中')
+    expect(context).toContain('尚未平仓')
+    expect(context).not.toContain('平仓 ')
+    expect(context).not.toContain('@ 0 ·')
+  })
 })

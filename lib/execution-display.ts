@@ -96,6 +96,15 @@ export function aggregateDisplayExecutions(executions: Execution[], barIntervalM
 export function inferChartBarIntervalMs(bars: ChartBar[]) {
   if (bars.length < 2) return DEFAULT_BAR_INTERVAL_MS
   const sorted = [...bars].sort((a, b) => a.time - b.time)
-  const firstGap = sorted[1].time - sorted[0].time
-  return Number.isFinite(firstGap) && firstGap > 0 ? firstGap : DEFAULT_BAR_INTERVAL_MS
+  // 间隔取中位数而非首两根的间距：数据开头恰好有缺口时（停盘/导出缺行），
+  // 首间距会把 bar 间隔估大/估小，同 bar 冰山单的聚合桶随之错位。
+  // 与 import-dataset-dialog 的 detectIntervalMs 同口径（抽样前 64 个间距）。
+  const gaps: number[] = []
+  for (let index = 1; index < sorted.length && gaps.length < 64; index += 1) {
+    const gap = sorted[index].time - sorted[index - 1].time
+    if (gap > 0) gaps.push(gap)
+  }
+  if (gaps.length === 0) return DEFAULT_BAR_INTERVAL_MS
+  gaps.sort((a, b) => a - b)
+  return gaps[Math.floor(gaps.length / 2)]
 }

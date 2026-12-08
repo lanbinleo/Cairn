@@ -18,9 +18,10 @@ The workflow is:
 
 - Frontend: React, Vite, TypeScript.
 - Desktop runtime: Tauri 2.
+- Left-clicking the tray icon reveals or focuses the main window. The tray menu also provides open and quit. Linux primary-click activation requires a StatusNotifierItem host.
 - Native layer: Rust commands for SQLite, backup, tray, diagnostics, and packaging.
 - Storage: local SQLite under the Tauri app data directory.
-- Cloud: no runtime dependency. Future cloud sync is backup/restore only, not realtime multi-device sync.
+- Cloud: optional WebDAV backups with explicit cross-device restore. Local journaling works offline.
 
 ## Design Principles
 
@@ -137,6 +138,8 @@ An ImportBatch records one import operation. Imported trades store `importBatchI
 Attachment records files related to trades, notes, or import batches. Current UI can still render existing reference image strings; the target format is app-data relative file paths.
 
 ## SQLite Storage
+
+The SQLite database and its attachments live under the Tauri app data directory. Cairn resolves it to `%APPDATA%\app.cairn.desktop` on Windows and `${XDG_DATA_HOME:-$HOME/.local/share}/app.cairn.desktop` on Linux by default. `CAIRN_DATA_DIR` overrides that location. See [Development Workflow](./development-workflow.md#local-data) for full-profile migration.
 
 The Rust layer stores app data in entity tables:
 
@@ -376,11 +379,11 @@ Cairn exports JSON backups containing a version, timestamp, backup kind, and ful
 
 Manual backups are written under the app data directory in `backups/`. Automatic backups are written to `backups/auto/`. The app creates one automatic backup the first time local state is loaded each local calendar day, and keeps the latest seven daily automatic backups. Automatic retention does not remove manual exports.
 
-Future backup sync should upload encrypted backup files only; it should not become realtime sync.
+WebDAV uses versioned archives of the active data, local attachments, and chart source files. Each remote directory keeps the five latest successful daily snapshots. Manual backups have separate names and retention. Restore validates the selected archive and saves a local recovery snapshot before replacing SQLite data. The archive and retention rules are documented in [Backup Format](./backup-format.md).
 
 ## Packaging
 
-The app is built with Tauri 2. Windows bundles are MSI and NSIS. macOS packaging remains a target; Linux can be built when convenient but is not a primary user target.
+The app is built with Tauri 2. Windows bundles are MSI and NSIS. macOS packaging remains a target. NixOS can build and run the local Linux executable using the repository's Nix shell. See [Development Workflow](./development-workflow.md#nixos).
 
 ## Historical References
 

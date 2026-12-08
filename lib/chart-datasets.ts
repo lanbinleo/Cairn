@@ -197,8 +197,16 @@ export function buildWindowOptions(datasets: ChartDataset[], trades: Trade[]): W
     const start = Date.UTC(year, month - 1, 1)
     return { id, label: monthLabel(id), range: { start, end: addMonth(start) } }
   })
-  const start = startOfUtcMonth(Math.min(...times))
-  const end = addMonth(Math.max(...times))
+  // spread 展开在引擎参数上限（~65k）处抛 RangeError，几万笔成交会直接炸掉
+  // 数据页渲染——循环归约没有规模上限
+  let minTime = times[0]
+  let maxTime = times[0]
+  for (const time of times) {
+    if (time < minTime) minTime = time
+    if (time > maxTime) maxTime = time
+  }
+  const start = startOfUtcMonth(minTime)
+  const end = addMonth(maxTime)
   return [
     ...monthOptions,
     { id: 'all', label: '全部时间', range: { start, end: Math.max(end, start + DAY) } },

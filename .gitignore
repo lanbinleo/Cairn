@@ -18,6 +18,7 @@ yarn-error.log*
 
 # env files
 .env*
+/test.auth.txt
 
 # vercel
 .vercel
@@ -39,3 +40,4 @@ next-env.d.ts
 # tauri / vite
 /dist/
 /src-tauri/target/
+/src-tauri/gen/schemas/linux-schema.json

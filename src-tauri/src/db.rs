@@ -444,6 +444,10 @@ pub fn replace_collection(db: &Db, collection: &str, records: Vec<Value>) -> Res
 
 pub fn restore_state(db: &Db, state: AppState) -> Result<AppState, String> {
     let mut conn = db.conn.lock().map_err(|err| err.to_string())?;
+    replace_state(&mut conn, state)
+}
+
+pub(crate) fn replace_state(conn: &mut Connection, state: AppState) -> Result<AppState, String> {
     let tx = conn.transaction().map_err(|err| err.to_string())?;
     clear_all_tables(&tx)?;
     seed_collection(&tx, "accounts", &state.accounts)?;
@@ -460,8 +464,9 @@ pub fn restore_state(db: &Db, state: AppState) -> Result<AppState, String> {
     seed_collection(&tx, "attachments", &state.attachments)?;
     seed_collection(&tx, "chartImports", &state.chart_imports)?;
     seed_collection(&tx, "chartCandles", &state.chart_candles)?;
+    let restored = read_state(&tx)?;
     tx.commit().map_err(|err| err.to_string())?;
-    read_state(&conn)
+    Ok(restored)
 }
 
 pub fn export_backup(app: &AppHandle, db: &Db) -> Result<PathBuf, String> {
@@ -499,7 +504,7 @@ pub fn export_daily_backup_if_due(app: &AppHandle, db: &Db) -> Result<Option<Pat
 }
 
 /// 纯写盘段（无锁）：快照序列化 + tmp/rename 原子落盘。
-fn write_backup_state(path: PathBuf, backup_kind: &str, state: AppState) -> Result<(), String> {
+pub(crate) fn write_backup_state(path: PathBuf, backup_kind: &str, state: AppState) -> Result<(), String> {
     let now = now_ms();
     let backup = serde_json::json!({
         "version": 3,
@@ -954,7 +959,7 @@ fn save_trade(conn: &Connection, id: &str, data: Value) -> Result<(), String> {
     Ok(())
 }
 
-fn read_state(conn: &Connection) -> Result<AppState, String> {
+pub(crate) fn read_state(conn: &Connection) -> Result<AppState, String> {
     Ok(AppState {
         accounts: read_simple_collection_if_exists(conn, "accounts")?,
         periods: read_simple_collection_if_exists(conn, "periods")?,
@@ -1046,6 +1051,48 @@ pub(crate) fn read_record_by_id(
         }
         None => Ok(None),
     }
+}
+
+/// 按 id 直读（含已软删行），返回 (data, 是否存活)：幂等探针需要区分
+/// 「不存在」与「已删除」——已删 id 的重放会经 upsert（deleted_at=NULL）
+/// 把行复活，而删除时级联软删的附件/子数据不会跟着恢复，留下半复活状态。
+pub(crate) fn read_record_by_id_with_deleted(
+    conn: &Connection,
+    collection: &str,
+    id: &str,
+) -> Result<Option<(Value, bool)>, String> {
+    let table = table_for_collection(collection)?;
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT data, deleted_at IS NULL FROM {table} WHERE id = ?1"
+        ))
+        .map_err(|err| err.to_string())?;
+    let mut rows = stmt.query(params![id]).map_err(|err| err.to_string())?;
+    match rows.next().map_err(|err| err.to_string())? {
+        Some(row) => {
+            let data: String = row.get(0).map_err(|err| err.to_string())?;
+            let alive: bool = row.get(1).map_err(|err| err.to_string())?;
+            Ok(Some((
+                serde_json::from_str(&data).map_err(|err| err.to_string())?,
+                alive,
+            )))
+        }
+        None => Ok(None),
+    }
+}
+
+/// 按 id 是否存在（含已软删行），供批量重放探针区分「没建过」与「建过但已删」。
+pub(crate) fn record_exists_with_deleted(
+    conn: &Connection,
+    collection: &str,
+    id: &str,
+) -> Result<bool, String> {
+    let table = table_for_collection(collection)?;
+    let mut stmt = conn
+        .prepare(&format!("SELECT 1 FROM {table} WHERE id = ?1"))
+        .map_err(|err| err.to_string())?;
+    let mut rows = stmt.query(params![id]).map_err(|err| err.to_string())?;
+    Ok(rows.next().map_err(|err| err.to_string())?.is_some())
 }
 
 /// 读单笔 Trade 并合并子表（executions / trade_events），供 AI 上下文与建议检查使用。

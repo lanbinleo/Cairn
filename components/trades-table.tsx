@@ -233,7 +233,11 @@ export function TradesTable({
                 {trade.status === 'closed' ? fmtDuration(m.durationMs) : '—'}
               </TableCell>
               <TableCell className="text-right">
-                {trade.status === 'closed' ? <PnlText value={m.pnl} currency={account?.currency} /> : <span className="text-muted-foreground">—</span>}
+                {trade.status === 'closed' ? (
+                  <PnlText value={m.pnl} currency={account?.currency} className="tabular-nums" />
+                ) : (
+                  <span className="text-muted-foreground">—</span>
+                )}
               </TableCell>
               <TableCell className="text-right">
                 {trade.status === 'closed' && (() => {

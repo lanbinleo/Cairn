@@ -21,7 +21,7 @@ export function StatCard({
       <CardContent className="flex min-w-0 flex-col gap-1 px-4">
         <span className="text-xs font-medium text-muted-foreground">{label}</span>
         <span
-          className="truncate text-xl font-semibold tracking-tight tabular-nums"
+          className="truncate text-xl font-semibold tracking-tight proportional-nums"
           title={title ?? (typeof value === 'string' ? value : undefined)}
         >
           {value}

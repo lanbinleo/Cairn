@@ -63,6 +63,9 @@ const CHART_EVENT_FIELD_ALIASES = {
 }
 
 const POSITION_EPS = 1e-9
+// 导入时间列的合理窗口：超出按无效时间处理（见 numberToTime）
+const MIN_IMPORT_EPOCH = Date.UTC(1990, 0, 1)
+const MAX_IMPORT_EPOCH = Date.UTC(2100, 0, 1)
 
 interface IndexedImportRow {
   row: RawImportRow
@@ -104,11 +107,15 @@ function toNumber(value: unknown) {
 }
 
 function numberToTime(value: number) {
-  if (value > 1_000_000_000_000) return value
-  if (value > 1_000_000_000) return value * 1000
+  // 时间轴护栏：1990–2100 之外视为无效。xlsx 序列可解出 9999 年之类的「有效」
+  // epoch，纯数字巨值也会静默把导入窗口拉到数千年后且无警告
+  const validEpoch = (ms: number | null) =>
+    ms != null && ms >= MIN_IMPORT_EPOCH && ms <= MAX_IMPORT_EPOCH ? ms : null
+  if (value > 1_000_000_000_000) return validEpoch(value)
+  if (value > 1_000_000_000) return validEpoch(value * 1000)
   const parsed = xlsx.SSF.parse_date_code(value)
   if (parsed) {
-    return Date.UTC(parsed.y, parsed.m - 1, parsed.d, parsed.H, parsed.M, Math.floor(parsed.S))
+    return validEpoch(Date.UTC(parsed.y, parsed.m - 1, parsed.d, parsed.H, parsed.M, Math.floor(parsed.S)))
   }
   return null
 }
@@ -162,6 +169,15 @@ function compareSourceTradeNo(a: string, b: string) {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
 }
 
+// 同毫秒行序的全序分级：entry(0) → 无法归类(1) → exit(2)，同级按原始顺序。
+// 旧的「entry 优先、其余按 index」在 entry / exit / 非进非出三行同刻共存时
+// 违反传递性（E<X、X<U、U<E 的环，TimSort 结果依赖输入排列）
+function sameMillisecondRank(type: string) {
+  if (isEntry(type)) return 0
+  if (isExit(type)) return 2
+  return 1
+}
+
 function compareRowsForPositionSimulation(a: IndexedImportRow, b: IndexedImportRow) {
   const timeDiff = a.row.time - b.row.time
   if (timeDiff !== 0) return timeDiff
@@ -172,14 +188,8 @@ function compareRowsForPositionSimulation(a: IndexedImportRow, b: IndexedImportR
   if (a.row.sourceTradeNo != null && b.row.sourceTradeNo != null && a.row.sourceTradeNo !== b.row.sourceTradeNo) {
     return compareSourceTradeNo(a.row.sourceTradeNo, b.row.sourceTradeNo)
   }
-  const aEntry = isEntry(a.row.type)
-  const bEntry = isEntry(b.row.type)
-  const aExit = isExit(a.row.type)
-  const bExit = isExit(b.row.type)
-  // 同编号（或缺失编号）内：entry 先于 exit（同笔瞬间开平）
-  if (aEntry !== bEntry && (aExit || bExit)) {
-    return aEntry ? -1 : 1
-  }
+  const rankDiff = sameMillisecondRank(a.row.type) - sameMillisecondRank(b.row.type)
+  if (rankDiff !== 0) return rankDiff
   return a.index - b.index
 }
 
@@ -187,11 +197,8 @@ function compareRowsWithinSourceTrade(a: IndexedImportRow, b: IndexedImportRow) 
   const timeDiff = a.row.time - b.row.time
   if (timeDiff !== 0) return timeDiff
 
-  const aEntry = isEntry(a.row.type)
-  const bEntry = isEntry(b.row.type)
-  const aExit = isExit(a.row.type)
-  const bExit = isExit(b.row.type)
-  if (aEntry !== bEntry && (aExit || bExit)) return aEntry ? -1 : 1
+  const rankDiff = sameMillisecondRank(a.row.type) - sameMillisecondRank(b.row.type)
+  if (rankDiff !== 0) return rankDiff
   return a.index - b.index
 }
 

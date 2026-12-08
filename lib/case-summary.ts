@@ -64,8 +64,12 @@ export function buildCaseSummaryContext(input: CaseSummaryContextInput): string 
     const direction = trade.direction === 'long' ? '做多' : '做空'
     const status = trade.status === 'closed' ? '已平仓' : '持仓中'
     lines.push(`Trade #${trade.seq} ${direction} ${status}`)
-    if (m.entryTime > 0 && m.exitTime > 0) {
+    if (m.entryTime > 0 && m.hasExitFill) {
       lines.push(`开仓 ${fmtUtcDateTime(m.entryTime, false)} @ ${price(m.avgEntry)} · 平仓 ${fmtUtcDateTime(m.exitTime, false)} @ ${price(m.avgExit)} · 持仓 ${fmtDuration(m.durationMs)}`)
+    } else if (m.entryTime > 0) {
+      // 未平仓只报开仓事实：exitTime 是末笔 fill 的兜底值、avgExit 为 0，
+      // 照 closed 格式输出会让模型读到「持仓中…平仓 @ 0」的自相矛盾假事实
+      lines.push(`开仓 ${fmtUtcDateTime(m.entryTime, false)} @ ${price(m.avgEntry)} · 尚未平仓`)
     }
     lines.push(`总仓位 ${fmtQty(m.totalQuantity)} · 盈亏 ${fmtMoney(m.pnl)}${m.fees > 0 ? `（含手续费 ${fmtMoney(m.fees)}，毛盈亏 ${fmtMoney(m.grossPnl)}）` : ''} · R（初始风险）${fmtR(m.rMultiple)} · R（实际风险）${fmtR(m.rActual)}`)
     const plan: string[] = []

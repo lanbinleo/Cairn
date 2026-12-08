@@ -504,6 +504,8 @@ export interface TradeMetrics {
   durationMs: number
   entryTime: number
   exitTime: number
+  /** 是否存在出场侧 fill（exit/scale-out）。exitTime 对未平仓 Trade 回退为末笔入场/创建时间恒 > 0，判「已平仓」必须用它 */
+  hasExitFill: boolean
 }
 
 export interface EquityPoint {

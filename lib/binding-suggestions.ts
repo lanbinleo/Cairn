@@ -7,7 +7,7 @@
 import { analyzeCaseTradeMatch } from './case-import-matching'
 import { caseCardDigest } from './cases'
 import { computeTradeMetrics } from './metrics'
-import { fmtUtcDateTime } from './format'
+import { fmtNum, fmtQty, fmtUtcDateTime } from './format'
 import type { CaseCard, CaseTradeBinding, Trade, TradeCase } from './types'
 
 export interface BindingMatch {
@@ -60,13 +60,14 @@ function tradeFactLine(trade: Trade): string {
   const m = computeTradeMetrics(trade)
   const direction = trade.direction === 'long' ? '做多' : '做空'
   const status = trade.status === 'closed' ? '已平仓' : '持仓中'
+  // 数字一律格式化后再进上下文（case-summary 同规则）：浮点噪声会被模型原样复述
   const parts = [
     `#${trade.seq} ${direction} ${status}`,
-    `开仓 ${fmtUtcDateTime(m.entryTime)} @ ${m.avgEntry} ×${m.totalQuantity}`,
+    `开仓 ${fmtUtcDateTime(m.entryTime)} @ ${fmtNum(m.avgEntry)} ×${fmtQty(m.totalQuantity)}`,
   ]
-  if (m.exitTime > 0) parts.push(`平仓 ${fmtUtcDateTime(m.exitTime)} @ ${m.avgExit}`)
-  if (trade.initialStopLoss != null) parts.push(`初始止损 ${trade.initialStopLoss}`)
-  if (trade.initialTakeProfit != null) parts.push(`初始止盈 ${trade.initialTakeProfit}`)
+  if (m.hasExitFill) parts.push(`平仓 ${fmtUtcDateTime(m.exitTime)} @ ${fmtNum(m.avgExit)}`)
+  if (trade.initialStopLoss != null) parts.push(`初始止损 ${fmtNum(trade.initialStopLoss)}`)
+  if (trade.initialTakeProfit != null) parts.push(`初始止盈 ${fmtNum(trade.initialTakeProfit)}`)
   return parts.join('，')
 }
 

@@ -171,6 +171,9 @@ export default function ImportPage() {
   const [importing, setImporting] = useState(false)
   /** step2 最近一次解析所用文件：文件没换时「上一步→下一步」不重置手动归组 */
   const [parsedTradesFile, setParsedTradesFile] = useState<File | null>(null)
+  /** 图表/参考图各自独立缓存：只换 ②③ 文件时也要重解析，否则旧文件内容被静默落库 */
+  const [parsedChartFile, setParsedChartFile] = useState<File | null>(null)
+  const [parsedReferenceFile, setParsedReferenceFile] = useState<File | null>(null)
   const [createdBatchId, setCreatedBatchId] = useState('')
   const [matchRows, setMatchRows] = useState<ImportMatchRow[]>([])
   const [batchBindings, setBatchBindings] = useState<Array<{ bindingId: string; caseId: string; tradeId: string }>>([])
@@ -207,10 +210,10 @@ export default function ImportPage() {
     if (!canNext || importing) return
     if (step === 1) {
       setImportError('')
-      // 回到上一步再前进且文件没换时，保留 step2 的手动归组/勾选调整——
-      // 重新 parse 会把一切重置回自动归组，无警告地丢掉用户的修改
-      if (parsedTradesFile !== files.trades) {
-        try {
+      try {
+        // 回到上一步再前进且成交文件没换时，保留 step2 的手动归组/勾选调整——
+        // 重新 parse 会把一切重置回自动归组，无警告地丢掉用户的修改
+        if (parsedTradesFile !== files.trades) {
           const rows = await parseTradingViewRows(files.trades as File)
           const grouped = groupRows(rows)
           setProposedTrades(grouped)
@@ -223,14 +226,23 @@ export default function ImportPage() {
               })
               .map((trade) => trade.id),
           )
+          setParsedTradesFile(files.trades ?? null)
+        }
+        // 图表/参考图的解析结果独立于成交文件缓存：只换 ②③ 文件时上面不动
+        // （归组保留），但这里必须重解析——否则上一次的旧 chartBars/referenceImage
+        // 会被当成新文件的内容静默写进导入的 Trade
+        if (parsedChartFile !== (files.chart ?? null)) {
           setChartBars(files.chart ? await parseChartBars(files.chart) : [])
           setChartEvents(files.chart ? await parseChartEvents(files.chart) : [])
-          setReferenceImage(files.reference ? await readFileAsDataUrl(files.reference) : '')
-          setParsedTradesFile(files.trades ?? null)
-        } catch (err) {
-          setImportError(err instanceof Error ? err.message : String(err))
-          return
+          setParsedChartFile(files.chart ?? null)
         }
+        if (parsedReferenceFile !== (files.reference ?? null)) {
+          setReferenceImage(files.reference ? await readFileAsDataUrl(files.reference) : '')
+          setParsedReferenceFile(files.reference ?? null)
+        }
+      } catch (err) {
+        setImportError(err instanceof Error ? err.message : String(err))
+        return
       }
     }
     if (step === 2) {
@@ -343,7 +355,10 @@ export default function ImportPage() {
 
   /** 人工确认关联（suggest 行） */
   async function confirmManualBinding(tradeId: string) {
-    const caseId = pendingCaseByTrade[tradeId]
+    // Select 视觉上默认显示第一个候选，但用户未触碰下拉时 pendingCaseByTrade
+    // 为空——回退到同一候选，与显示一致，而不是静默无效
+    const row = matchRows.find((item) => item.tradeId === tradeId)
+    const caseId = pendingCaseByTrade[tradeId] ?? row?.candidates[0]?.caseId
     if (!caseId) return
     try {
       const binding = await createCaseBinding(caseId, tradeId, 'import')

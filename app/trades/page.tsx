@@ -112,11 +112,14 @@ export default function TradesPage() {
   const pagedTrades = sortedFiltered.slice((currentPage - 1) * pageSize, currentPage * pageSize)
   const transferPreviewTrade = useMemo(() => {
     if (!pastePayload || !targetAccountId || !targetPeriodId || !targetSymbolId) return null
+    // spread 展开有引擎参数上限（~65k 笔 Trade 时 RangeError），循环归约替代
+    let maxSeq = 0
+    for (const trade of trades) maxSeq = Math.max(maxSeq, trade.seq)
     return instantiateTradeFromTransfer(pastePayload, {
       accountId: targetAccountId,
       periodId: targetPeriodId,
       symbolId: targetSymbolId,
-      seq: Math.max(0, ...trades.map((trade) => trade.seq)) + 1,
+      seq: maxSeq + 1,
     })
   }, [pastePayload, targetAccountId, targetPeriodId, targetSymbolId, trades])
   const possibleDuplicate = transferPreviewTrade ? getPossibleDuplicateTrade(transferPreviewTrade, trades) : null

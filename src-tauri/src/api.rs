@@ -265,15 +265,35 @@ pub fn start_server(app: AppHandle) {
         }
         diagnostics::app_log(&app, format!("local api listening on 127.0.0.1:{port}"));
 
+        let mut consecutive_recv_errors: u32 = 0;
         loop {
             let mut request = match server.recv_timeout(RECV_TIMEOUT) {
                 Ok(Some(request)) => request,
-                Ok(None) => continue, // 空闲超时：回收挂起的连接，不占住单线程循环
+                // 空闲超时：回收挂起的连接，不占住单线程循环；listener 本身活着
+                Ok(None) => {
+                    consecutive_recv_errors = 0;
+                    continue;
+                }
                 Err(err) => {
-                    diagnostics::app_log(&app, format!("local api receive failed: {err}"));
-                    break;
+                    // 单次 accept 层错误不退出循环（Windows 上存在瞬时错误；一次 Err
+                    // 就 break 会让本地 API 永久下线而 running 仍报 true，前端状态页
+                    // 显示「运行中」）。连续失败才放弃并回收运行状态。
+                    consecutive_recv_errors += 1;
+                    diagnostics::app_log(&app, format!("local api receive failed ({consecutive_recv_errors}): {err}"));
+                    if consecutive_recv_errors >= 20 {
+                        {
+                            let state = app.state::<ApiState>();
+                            state.running.store(false, Ordering::Relaxed);
+                            state.bound_port.store(0, Ordering::Relaxed);
+                        }
+                        diagnostics::app_log(&app, "local api stopped after repeated receive failures".to_string());
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    continue;
                 }
             };
+            consecutive_recv_errors = 0;
             let method = request.method().as_str().to_string();
             let url = request.url().to_string();
             let auth = request
@@ -285,13 +305,19 @@ pub fn start_server(app: AppHandle) {
             // 先把任意大小的 body 灌进内存（take 兜底谎报 Content-Length 的流）
             let body = match read_body_limited(&mut request, MAX_BODY_BYTES) {
                 Ok(body) => body,
-                Err(()) => {
+                Err(BodyReadError::Oversized) => {
                     let mut response = tiny_http::Response::from_string(
                         json!({ "error": "request body too large" }).to_string(),
                     )
                     .with_status_code(413);
                     add_cors_headers(&mut response);
                     let _ = request.respond(response);
+                    continue;
+                }
+                Err(BodyReadError::Io(message)) => {
+                    // 连接中断等传输层错误不是「请求体过大」：只记日志放弃这条连接，
+                    // 不能把 IO 故障误报成 413（排障会被带偏）
+                    diagnostics::app_log(&app, format!("local api body read failed: {message}"));
                     continue;
                 }
             };
@@ -351,15 +377,23 @@ pub fn start_server(app: AppHandle) {
     });
 }
 
+/// 读取请求体失败的分类：超限回 413；IO 错误（连接中断等）只记日志。
+enum BodyReadError {
+    Oversized,
+    Io(String),
+}
+
 /// 读取请求体并限制大小：Content-Length 声明超限或实际读出超限都拒绝。
-fn read_body_limited(request: &mut tiny_http::Request, limit: u64) -> Result<Vec<u8>, ()> {
+fn read_body_limited(request: &mut tiny_http::Request, limit: u64) -> Result<Vec<u8>, BodyReadError> {
     if request.body_length().is_some_and(|len| len as u64 > limit) {
-        return Err(());
+        return Err(BodyReadError::Oversized);
     }
     let mut body = Vec::new();
-    let _ = request.as_reader().take(limit + 1).read_to_end(&mut body);
+    if let Err(err) = request.as_reader().take(limit + 1).read_to_end(&mut body) {
+        return Err(BodyReadError::Io(err.to_string()));
+    }
     if body.len() as u64 > limit {
-        return Err(());
+        return Err(BodyReadError::Oversized);
     }
     Ok(body)
 }
@@ -568,12 +602,15 @@ pub(crate) fn extract_bar_ref(raw_text: &str) -> Option<i64> {
         }
     }
 
+    // 「取最早引用」的两个循环必须工作在同一字符串上：to_lowercase 会改变某些
+    // 字符的字节长度（İ→i̇、开尔文 K→k 之外的少数大小写折叠），lower 与 raw_text
+    // 的字节偏移不可比。第/根/数字不受大小写折叠影响，第二循环改在 lower 上定位。
     let needle = '第'.len_utf8();
     let mut search_from = 0;
-    while let Some(rel) = raw_text[search_from..].find('第') {
+    while let Some(rel) = lower[search_from..].find('第') {
         let pos = search_from + rel;
         search_from = pos + needle;
-        let rest = &raw_text[pos + needle..];
+        let rest = &lower[pos + needle..];
         let trimmed = rest.trim_start();
         let digits: String = trimmed.chars().take_while(|ch| ch.is_ascii_digit()).collect();
         if digits.is_empty() {
@@ -668,7 +705,12 @@ fn create_case(conn: &Connection, body: &Value, now: u64) -> Result<(Value, bool
         }
     }
     let id = optional_id(body, "case", now)?;
-    if let Some(existing) = db::read_record_by_id(conn, "cases", &id)? {
+    // 幂等探针含已软删行：已删 id 的重放不能经 upsert 复活（级联删除的
+    // cards/bindings 不会跟着恢复，留下半复活 Case），恢复数据走备份
+    if let Some((existing, alive)) = db::read_record_by_id_with_deleted(conn, "cases", &id)? {
+        if !alive {
+            return Err(format!("case id already exists (soft-deleted): {id}; use a new id"));
+        }
         let same = [
             ("title", &title),
             ("accountId", &account_id),
@@ -740,7 +782,11 @@ fn create_case_card(
         }
     }
     let id = optional_id(body, "card", now)?;
-    if let Some(existing) = db::read_record_by_id(conn, "caseCards", &id)? {
+    // 幂等探针含已软删行：同 create_case，已删卡片重放会复活而附件级联不恢复
+    if let Some((existing, alive)) = db::read_record_by_id_with_deleted(conn, "caseCards", &id)? {
+        if !alive {
+            return Err(format!("case card id already exists (soft-deleted): {id}; use a new id"));
+        }
         let same = existing.get("rawText").and_then(Value::as_str) == Some(raw_text.as_str())
             && existing.get("caseId").and_then(Value::as_str) == Some(case_id);
         if same {
@@ -1148,6 +1194,40 @@ mod tests {
 
         let cards = call(&conn, "GET", "/api/v1/cases/case-1/cards", json!({}));
         assert_eq!(cards.body["cards"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn create_replay_against_soft_deleted_record_is_409() {
+        let conn = setup_conn();
+        call(
+            &conn,
+            "POST",
+            "/api/v1/cases",
+            json!({ "id": "case-1", "title": "T", "accountId": "acct-1", "periodId": "period-1" }),
+        );
+        let body = json!({
+            "id": "card-del-1",
+            "phase": "intermediate",
+            "rawText": "BAR41 测试",
+        });
+        let first = call(&conn, "POST", "/api/v1/cases/case-1/cards", body.clone());
+        assert_eq!(first.status, 200);
+
+        // 删除后用同 id 重放：不能经 upsert 复活（附件级联不恢复的半复活状态）
+        let deleted = call(&conn, "DELETE", "/api/v1/cases/case-1/cards/card-del-1", json!({}));
+        assert_eq!(deleted.status, 200);
+        let replay = call(&conn, "POST", "/api/v1/cases/case-1/cards", body);
+        assert_eq!(replay.status, 409);
+        let cards = call(&conn, "GET", "/api/v1/cases/case-1/cards", json!({}));
+        assert_eq!(cards.body["cards"].as_array().map(Vec::len), Some(0));
+
+        // Case 同规则：已删 Case 的同 id 重建不能静默复活（REST 无删 Case 路由，直接落软删）
+        let case_body = json!({ "id": "case-dup", "title": "T2", "accountId": "acct-1", "periodId": "period-1" });
+        assert_eq!(call(&conn, "POST", "/api/v1/cases", case_body.clone()).status, 200);
+        conn.execute("UPDATE cases SET deleted_at = unixepoch() * 1000 WHERE id = 'case-dup'", [])
+            .unwrap();
+        let revived = call(&conn, "POST", "/api/v1/cases", case_body);
+        assert_eq!(revived.status, 409);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { RefreshCw, Star, X } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -128,7 +128,13 @@ export function AiProviderDialog({
   const [modelError, setModelError] = useState('')
   const [saveError, setSaveError] = useState('')
 
+  /** 会话号：打开/切换 Provider 时 +1，作废在途的「获取模型」结果 */
+  const sessionRef = useRef(0)
+
   useEffect(() => {
+    // 旧 Provider 的 fetch 返回晚于重置 effect 时，会把旧模型列表（含自动
+    // 选中的默认模型）写进新会话，直接保存就把错的配置落库——过期即丢弃
+    sessionRef.current += 1
     if (!open) return
     setPresetId(provider?.presetId ?? 'custom')
     setName(provider?.name ?? '')
@@ -148,6 +154,7 @@ export function AiProviderDialog({
     setModels(provider?.defaultModel ? [provider.defaultModel] : [])
     setModelError('')
     setSaveError('')
+    setLoadingModels(false)
   }, [open, provider])
 
   function applyPreset(preset: AiProviderPreset) {
@@ -167,20 +174,23 @@ export function AiProviderDialog({
   }
 
   async function loadModels() {
+    const session = sessionRef.current
     setLoadingModels(true)
     setModelError('')
     try {
       const list = await fetchAiModels(baseUrl, apiKey)
+      if (session !== sessionRef.current) return
       setModels(list)
       if (modelConfigs.length === 0 && list.length > 0) {
         setModelConfigs([{ id: list[0] }])
         setDefaultModel(list[0])
       }
     } catch (error) {
+      if (session !== sessionRef.current) return
       setModels([])
       setModelError(String(error))
     } finally {
-      setLoadingModels(false)
+      if (session === sessionRef.current) setLoadingModels(false)
     }
   }
 

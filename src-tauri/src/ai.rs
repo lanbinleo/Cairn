@@ -490,8 +490,6 @@ pub async fn chat_completion(
 ) -> Result<String, String> {
     let started = std::time::Instant::now();
     let url = format!("{}/chat/completions", provider.base_url);
-    let mut headers = reqwest::header::HeaderMap::new();
-    headers.insert("Content-Type", "application/json".parse().unwrap());
     let client = http_client()
         .timeout(Duration::from_secs(90))
         .build()
@@ -729,28 +727,30 @@ impl SseAccumulator {
             }
             // 单个事件解析失败不致命（role-only 等无 delta 的帧直接跳过）
             let Ok(event) = serde_json::from_str::<Value>(data) else { continue };
+            // usage 可能与正文增量同帧（vLLM 等把 usage 附在最后一个含内容的 chunk 上）：
+            // 先解析增量再记 usage，不能因 usage 存在就把本帧正文丢掉
+            if let Some(delta) = event.pointer("/choices/0/delta") {
+                // 思考文本：GLM/deepseek 系字段名 reasoning_content，个别端点用 reasoning
+                for field in ["reasoning_content", "reasoning"] {
+                    if let Some(text) = delta.get(field).and_then(Value::as_str) {
+                        if !text.is_empty() {
+                            self.reasoning.push_str(text);
+                            chunks.push(StreamChunk { kind: StreamChunkKind::Reasoning, text: text.to_string() });
+                        }
+                        break;
+                    }
+                }
+                if let Some(text) = delta.get("content").and_then(Value::as_str) {
+                    if !text.is_empty() {
+                        self.content.push_str(text);
+                        chunks.push(StreamChunk { kind: StreamChunkKind::Content, text: text.to_string() });
+                    }
+                }
+            }
             if let Some(usage) = event.get("usage").filter(|value| value.is_object()) {
                 if self.completion_tokens.is_none() {
                     self.completion_tokens = usage.get("completion_tokens").and_then(Value::as_u64);
                     self.total_tokens = usage.get("total_tokens").and_then(Value::as_u64);
-                }
-                continue;
-            }
-            let Some(delta) = event.pointer("/choices/0/delta") else { continue };
-            // 思考文本：GLM/deepseek 系字段名 reasoning_content，个别端点用 reasoning
-            for field in ["reasoning_content", "reasoning"] {
-                if let Some(text) = delta.get(field).and_then(Value::as_str) {
-                    if !text.is_empty() {
-                        self.reasoning.push_str(text);
-                        chunks.push(StreamChunk { kind: StreamChunkKind::Reasoning, text: text.to_string() });
-                    }
-                    break;
-                }
-            }
-            if let Some(text) = delta.get("content").and_then(Value::as_str) {
-                if !text.is_empty() {
-                    self.content.push_str(text);
-                    chunks.push(StreamChunk { kind: StreamChunkKind::Content, text: text.to_string() });
                 }
             }
         }
@@ -883,16 +883,32 @@ pub async fn chat_completion_stream(
 
 /// 流式重试：网络类失败且**尚未收到任何内容**时整体重试一次；
 /// 已输出过内容后中断不重试（流文本会重复），错误直接返回。
+/// 空正文重试（reasoning 已推完但 content 为空）时抑制重试轮的思考增量——
+/// 第一轮已经推给 UI，再推一遍思考字数会翻倍。
 pub async fn chat_completion_stream_with_retry(
     provider: &AiProvider,
     model: &str,
     messages: &[ChatMessage],
     on_chunk: &(dyn Fn(&StreamChunk) + Send + Sync),
 ) -> Result<StreamOutcome, String> {
-    match chat_completion_stream(provider, model, messages, on_chunk).await {
+    let first_reasoning = std::sync::atomic::AtomicUsize::new(0);
+    let first_on_chunk = |piece: &StreamChunk| {
+        if matches!(piece.kind, StreamChunkKind::Reasoning) {
+            first_reasoning.fetch_add(piece.text.chars().count(), std::sync::atomic::Ordering::Relaxed);
+        }
+        on_chunk(piece)
+    };
+    match chat_completion_stream(provider, model, messages, &first_on_chunk).await {
         Ok(outcome) => Ok(outcome),
         Err(first) if is_retryable_error(&first) => {
-            chat_completion_stream(provider, model, messages, on_chunk)
+            let skip_reasoning = first_reasoning.load(std::sync::atomic::Ordering::Relaxed) > 0;
+            let retry_on_chunk = |piece: &StreamChunk| {
+                if skip_reasoning && matches!(piece.kind, StreamChunkKind::Reasoning) {
+                    return;
+                }
+                on_chunk(piece)
+            };
+            chat_completion_stream(provider, model, messages, &retry_on_chunk)
                 .await
                 .map_err(|second| format!("{first}；重试一次后仍失败：{second}"))
         }
@@ -1199,10 +1215,17 @@ pub fn spawn_auto_analysis(app: &AppHandle, card_id: String) {
             .flatten()
             .map(|(provider, _)| concurrency_of(&provider))
             .unwrap_or(10);
-        while ACTIVE_AUTO_ANALYSIS.load(std::sync::atomic::Ordering::Relaxed) >= max {
+        // 并发闸门：达到上限就等下一个空位。先加再退的拿名额方式——
+        // load 检查后再 fetch_add 存在 check-then-increment 竞态，多个线程
+        // 可同时通过检查再各自 +1，瞬时并发超过 provider 上限（闸门本意防 429）
+        loop {
+            let current = ACTIVE_AUTO_ANALYSIS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if current < max {
+                break;
+            }
+            ACTIVE_AUTO_ANALYSIS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
             std::thread::sleep(std::time::Duration::from_millis(150));
         }
-        ACTIVE_AUTO_ANALYSIS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // RAII 减计数：block_on 若 panic，手工 fetch_sub 会被跳过——配额永久少一个，
         // 泄漏满后所有自动识别线程在轮询里永久自旋，任务中心永远停在 start
         struct ActiveAutoAnalysisGuard;
@@ -1246,8 +1269,15 @@ pub fn spawn_auto_suggestions(app: &AppHandle, case_id: String) {
         let db = app.state::<crate::db::Db>();
         let task_id = next_task_id();
         emit_task_event(&app, &task_id, "suggestions", "start", "补录建议", Some("case"), Some(&case_id), None);
-        let result =
-            tauri::async_runtime::block_on(crate::run_execution_suggestions(&app, &db, &case_id, None));
+        // 与 spawn_auto_analysis 同款 panic 防护：run_execution_suggestions 的写回段
+        // 持有全局 Db Mutex，panic 会让锁毒化——此后所有 GUI 命令与 REST 处理
+        // 持续失败直到重启（不是崩溃，是永久性功能瘫痪）
+        let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tauri::async_runtime::block_on(crate::run_execution_suggestions(&app, &db, &case_id, None))
+        })) {
+            Ok(result) => result,
+            Err(_) => Err("auto suggestions panicked (see logs)".to_string()),
+        };
         match result {
             Ok(case) => {
                 emit_task_event(&app, &task_id, "suggestions", "succeeded", "补录建议", Some("case"), Some(&case_id), None);
@@ -1453,7 +1483,8 @@ pub fn parse_analysis(
                     let quote = map
                         .get("quote")
                         .and_then(Value::as_str)
-                        .filter(|quote| raw_text.contains(*quote));
+                        // 空串是 raw_text.contains("") 的恒真匹配（labels 分支已过滤）
+                        .filter(|quote| !quote.trim().is_empty() && raw_text.contains(*quote));
                     let mut value = json!({ "bar": bar });
                     if let Some(quote) = quote {
                         value["quote"] = json!(quote);
@@ -2561,6 +2592,20 @@ mod tests {
         assert_eq!(acc.completion_tokens, Some(42));
         assert_eq!(acc.total_tokens, Some(100));
         assert!(acc.done);
+    }
+
+    #[test]
+    fn sse_accumulator_keeps_delta_on_usage_frame() {
+        let mut acc = SseAccumulator::new();
+        // vLLM 等把 usage 附在最后一个**含内容**的 chunk 上：usage 与 delta 同帧，
+        // 不能因为 usage 存在就丢掉本帧正文（曾导致流式总结被静默截断）
+        let chunks = acc.push_chunk(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"开头\"}}]}\ndata: {\"choices\":[{\"delta\":{\"content\":\"结尾\"}}],\"usage\":{\"completion_tokens\":7,\"total_tokens\":20}}\ndata: [DONE]\n".as_bytes(),
+        );
+        assert_eq!(content_of(&chunks), "开头结尾");
+        assert_eq!(acc.content, "开头结尾");
+        assert_eq!(acc.completion_tokens, Some(7));
+        assert_eq!(acc.total_tokens, Some(20));
     }
 
     #[test]
