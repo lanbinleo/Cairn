@@ -49,10 +49,8 @@ describe('groupRows 同毫秒比较器', () => {
   })
 })
 
-
 describe('TradingView Replay CSV', () => {
-  const csv = (rows: string[]) => new File([rows.join('
-')], 'example.csv')
+  const csv = (rows: string[]) => new File([rows.join('\n')], 'example.csv')
   const header = '交易编号,类型,日期和时间,价格,大小（数量）,手续费 USD'
   const epoch = Date.UTC(2004, 6, 14, 6, 12)
 
