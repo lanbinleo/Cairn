@@ -3,7 +3,7 @@
  * 这一层逻辑与 UI 无关，未来可直接移植到后端。
  */
 
-import { hasPositionFill, isEntryExecution } from './executions'
+import { hasPositionFill, isEntryExecution, isExitExecution } from './executions'
 import { executionFee, ZERO_FEE_RATES, type FeeRates } from './fee'
 import type { Execution, Trade, TradeMetrics, EquityPoint, StatsSummary } from './types'
 
@@ -34,7 +34,9 @@ function segmentActualRisk(trade: Trade, entries: Array<Execution & { price: num
   for (const fill of entries) {
     let stop = trade.initialStopLoss
     for (const action of stops) {
-      if (action.time < fill.time) stop = action.price
+      // 同毫秒止损与 finalStop（<=）同口径：同一动作不能既算「最终止损」
+      // 又不计入其后入场分段的实际风险
+      if (action.time <= fill.time) stop = action.price
       else break
     }
     risk += Math.abs(fill.price - stop) * fill.quantity
@@ -109,7 +111,10 @@ export function computeTradeMetrics(trade: Trade, rates: FeeRates = ZERO_FEE_RAT
   }
 
   const entryTime = execs[0]?.time ?? trade.createdAt
+  // exitTime 对未平仓 Trade 回退为末笔 fill/创建时间（UI 时间轴兜底），
+  // 恒 > 0——「是否平过仓」的判定必须看出场侧 fill 是否存在
   const exitTime = execs[execs.length - 1]?.time ?? trade.createdAt
+  const hasExitFill = execs.some(isExitExecution)
 
   return {
     pnl,
@@ -127,6 +132,7 @@ export function computeTradeMetrics(trade: Trade, rates: FeeRates = ZERO_FEE_RAT
     durationMs: exitTime - entryTime,
     entryTime,
     exitTime,
+    hasExitFill,
   }
 }
 

@@ -85,6 +85,51 @@ function optionalNumber(value: unknown) {
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
+/**
+ * 数字输入的草稿态：允许「1.」「-」这类半成品留在框里。受控数字会立刻把
+ * 小数点/负号弹回去（Number('1.') === 1 → 回渲染成 '1'），小数只能靠粘贴
+ * 或把光标插到中间才能输入。不用 type="number"（浏览器会在 value 层吞掉
+ * 尾随小数点），inputMode="decimal" 保持移动端数字键盘。
+ */
+function DraftNumberInput({ id, value, onCommit, placeholder }: {
+  id?: string
+  value: number | undefined
+  onCommit: (next: number | undefined) => void
+  placeholder?: string
+}) {
+  const [draft, setDraft] = useState(value == null ? '' : String(value))
+  const committedRef = useRef(value)
+  useEffect(() => {
+    // 外部值变化（换行/重排/重置表单）才回写草稿，输入中的半成品不打断
+    if (value !== committedRef.current) {
+      committedRef.current = value
+      setDraft(value == null ? '' : String(value))
+    }
+  }, [value])
+  return (
+    <Input
+      id={id}
+      inputMode="decimal"
+      value={draft}
+      placeholder={placeholder}
+      onChange={(event) => {
+        const text = event.target.value
+        setDraft(text)
+        const trimmed = text.trim()
+        if (trimmed === '') {
+          committedRef.current = undefined
+          return onCommit(undefined)
+        }
+        const parsed = Number(trimmed)
+        if (Number.isFinite(parsed)) {
+          committedRef.current = parsed
+          onCommit(parsed)
+        }
+      }}
+    />
+  )
+}
+
 function normalizeEditableAction(action: ExecutionAction): ExecutionAction {
   if (action === 'stop-set' || action === 'stop-moved') return 'stop'
   if (action === 'target-set') return 'target-moved'
@@ -693,36 +738,30 @@ export function EditTradeDialog({
                           </Field>
                           <Field>
                             <FieldLabel htmlFor={`execution-price-${execution.id}`}>{priceLabel}</FieldLabel>
-                            <Input
+                            <DraftNumberInput
                               id={`execution-price-${execution.id}`}
-                              type="number"
-                              inputMode="decimal"
-                              value={execution.price ?? ''}
-                              onChange={(event) => updateExecution(index, { price: optionalNumber(event.target.value) })}
+                              value={execution.price}
+                              onCommit={(next) => updateExecution(index, { price: next })}
                               placeholder={isManagementAction ? 'Stop / target / order price' : '价格'}
                             />
                           </Field>
                           {isPositionAction ? (
                             <Field>
                               <FieldLabel htmlFor={`execution-quantity-${execution.id}`}>数量</FieldLabel>
-                              <Input
+                              <DraftNumberInput
                                 id={`execution-quantity-${execution.id}`}
-                                type="number"
-                                inputMode="decimal"
-                                value={execution.quantity ?? ''}
-                                onChange={(event) => updateExecution(index, { quantity: optionalNumber(event.target.value) })}
+                                value={execution.quantity}
+                                onCommit={(next) => updateExecution(index, { quantity: next })}
                                 placeholder="数量"
                               />
                             </Field>
                           ) : (
                             <Field>
                               <FieldLabel htmlFor={`execution-anchor-${execution.id}`}>Anchor price</FieldLabel>
-                              <Input
+                              <DraftNumberInput
                                 id={`execution-anchor-${execution.id}`}
-                                type="number"
-                                inputMode="decimal"
-                                value={execution.anchorPrice ?? ''}
-                                onChange={(event) => updateExecution(index, { anchorPrice: optionalNumber(event.target.value) })}
+                                value={execution.anchorPrice}
+                                onCommit={(next) => updateExecution(index, { anchorPrice: next })}
                                 placeholder="手动 anchor"
                               />
                             </Field>

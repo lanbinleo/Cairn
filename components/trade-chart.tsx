@@ -201,6 +201,12 @@ export function TradeChart({
   const chartRef = useRef<IChartApi | null>(null)
   const { resolvedTheme } = useTheme()
   const [hoveredMarker, setHoveredMarker] = useState<{ items: Array<{ title: string; detail?: string; tone: 'trade' | 'case' }>; x: number; y: number } | null>(null)
+  // 回调经 ref 读取：调用方（父页面）几乎都传内联箭头函数，进依赖数组会让
+  // 父组件任何一次重渲染都销毁重建整张图并把用户缩放 fitContent 重置
+  const onCaseMarkerClickRef = useRef(onCaseMarkerClick)
+  useEffect(() => {
+    onCaseMarkerClickRef.current = onCaseMarkerClick
+  }, [onCaseMarkerClick])
 
   useEffect(() => {
     const wrapper = containerRef.current
@@ -405,7 +411,7 @@ export function TradeChart({
     const handleChartClick = (param: MouseEventParams) => {
       if (typeof param.time !== 'number') return
       const group = caseMarkerGroupsByTime.get(param.time)
-      if (group && group.length > 0) onCaseMarkerClick?.(group[0].cardId)
+      if (group && group.length > 0) onCaseMarkerClickRef.current?.(group[0].cardId)
     }
     chart.subscribeClick(handleChartClick)
     const handleCrosshairMove = (param: MouseEventParams) => {
@@ -485,7 +491,7 @@ export function TradeChart({
       chart.remove()
       chartRef.current = null
     }
-  }, [bars, caseMarkers, height, onCaseMarkerClick, pricePrecision, resolvedTheme, overlayStyle, showTrailLines, showEntryLine, trade])
+  }, [bars, caseMarkers, height, pricePrecision, resolvedTheme, overlayStyle, showTrailLines, showEntryLine, trade])
 
   if (bars.length === 0) {
     return (

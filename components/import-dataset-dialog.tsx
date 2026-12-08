@@ -143,17 +143,27 @@ export function ImportDatasetDialog() {
       const existingById = new Map(chartCandles.map((item) => [item.id, item]))
       let duplicateCount = 0
       let conflictCount = 0
-      const inserted: ChartCandle[] = []
+      let insertedCount = 0
+      const upserts: ChartCandle[] = []
 
       for (const bar of parsed.bars) {
         const id = `${symbol.id}:${timeframe}:${bar.time}`
         const existing = existingById.get(id)
         if (existing) {
-          if (sameCandle(existing, bar)) duplicateCount += 1
-          else conflictCount += 1
+          if (sameCandle(existing, bar)) {
+            duplicateCount += 1
+            // 重复行也要把新 importId 并进已有 candle 的归属：否则删除旧导入
+            // 会把这些 candle 全部删光，而新导入记录仍声明覆盖该区间——
+            // 覆盖度时间线虚报、导出变 0 行（store.createChartImport 的 union
+            // 分支只在收到这些行时才生效）
+            upserts.push({ ...existing, importIds: [...new Set([...existing.importIds, importId])] })
+          } else {
+            conflictCount += 1
+          }
           continue
         }
-        inserted.push({ ...bar, id, symbolId: symbol.id, timeframe, importIds: [importId] })
+        upserts.push({ ...bar, id, symbolId: symbol.id, timeframe, importIds: [importId] })
+        insertedCount += 1
       }
 
       const sourcePath = await saveChartSourceFile({
@@ -173,7 +183,7 @@ export function ImportDatasetDialog() {
         sourcePath,
         status: 'parsed',
         rowCount: parsed.bars.length,
-        insertedCount: inserted.length,
+        insertedCount,
         duplicateCount,
         conflictCount,
         startTime,
@@ -181,7 +191,7 @@ export function ImportDatasetDialog() {
         detectedIntervalMs: parsed.detectedIntervalMs,
         createdAt: Date.now(),
       }
-      createChartImport(record, inserted)
+      createChartImport(record, upserts)
       setOpen(false)
       reset()
     } catch (err) {

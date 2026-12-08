@@ -12,6 +12,7 @@ import { Check, Copy, RefreshCw } from 'lucide-react'
 import { PageHeader } from '@/components/page-header'
 import { CreateSymbolDialog } from '@/components/create-symbol-dialog'
 import { BackupCard } from '@/components/backup-card'
+import { WebDavBackupCard } from '@/components/webdav-backup-card'
 import { AiProviderBadge, AiProviderDialog } from '@/components/ai-provider-dialog'
 import { useConfirm } from '@/components/confirm-dialog-provider'
 import { Badge } from '@/components/ui/badge'
@@ -486,6 +487,7 @@ export default function SettingsPage() {
           </Card>
 
           <BackupCard />
+          {isTauriRuntime() && <WebDavBackupCard />}
         </TabsContent>
 
         <TabsContent value="docs">

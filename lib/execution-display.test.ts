@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { aggregateDisplayExecutions } from './execution-display'
-import type { Execution } from './types'
+import { aggregateDisplayExecutions, inferChartBarIntervalMs } from './execution-display'
+import type { ChartBar, Execution } from './types'
 
 let seq = 0
 function execution(action: Execution['action'], time: number, price: number, quantity: number): Execution {
@@ -83,5 +83,23 @@ describe('aggregateDisplayExecutions', () => {
     expect(out).toHaveLength(1)
     expect(out[0].aggregateCount).toBe(1)
     expect(out[0].action).toBe('stop')
+  })
+})
+
+describe('inferChartBarIntervalMs', () => {
+  function bar(time: number): ChartBar {
+    return { time, open: 1, high: 1, low: 1, close: 1 }
+  }
+
+  it('头部缺口不干扰间隔估计（中位数而非首两根间距）', () => {
+    // 第 1→2 根之间缺 7 根：旧实现取首间距会把 bar 间隔估成 7×BAR，
+    // 同 bar 冰山单的聚合桶随之错位
+    const bars = [bar(T), bar(T + 7 * BAR), bar(T + 8 * BAR), bar(T + 9 * BAR)]
+    expect(inferChartBarIntervalMs(bars)).toBe(BAR)
+  })
+
+  it('常规连续序列返回原间隔', () => {
+    const bars = [bar(T), bar(T + BAR), bar(T + 2 * BAR)]
+    expect(inferChartBarIntervalMs(bars)).toBe(BAR)
   })
 })

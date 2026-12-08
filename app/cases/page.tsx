@@ -31,9 +31,12 @@ export default function CasesPage() {
   const [bindingState, setBindingState] = useState<'all' | 'bound' | 'unbound'>('all')
   const [activeTagIds, setActiveTagIds] = useState<string[]>([])
 
+  const libraryAccounts = useMemo(() => accounts.filter((account) => account.includeInCaseLibrary !== false), [accounts])
+  const libraryIds = useMemo(() => new Set(libraryAccounts.map((account) => account.id)), [libraryAccounts])
+  const libraryPeriods = useMemo(() => periods.filter((period) => libraryIds.has(period.accountId)), [periods, libraryIds])
   const periodOptions = useMemo(
-    () => accountId === ALL ? periods : periods.filter((period) => period.accountId === accountId),
-    [accountId, periods],
+    () => accountId === ALL ? libraryPeriods : libraryPeriods.filter((period) => period.accountId === accountId),
+    [accountId, libraryPeriods],
   )
   const boundCaseIds = useMemo(() => new Set(caseBindings.map((binding) => binding.caseId)), [caseBindings])
   const sortedTagDefs = useMemo(
@@ -51,6 +54,7 @@ export default function CasesPage() {
       .filter((caseRecord) => {
         const isBound = boundCaseIds.has(caseRecord.id)
         return (
+          libraryIds.has(caseRecord.accountId) &&
           (accountId === ALL || caseRecord.accountId === accountId) &&
           (periodId === ALL || caseRecord.periodId === periodId) &&
           (status === ALL || caseRecord.status === status) &&
@@ -60,7 +64,7 @@ export default function CasesPage() {
         )
       })
       .sort((a, b) => b.updatedAt - a.updatedAt),
-    [accountId, activeTagIds, bindingState, boundCaseIds, cases, periodId, provenance, status],
+    [accountId, activeTagIds, bindingState, boundCaseIds, cases, libraryIds, periodId, provenance, status],
   )
 
   return (
@@ -68,12 +72,12 @@ export default function CasesPage() {
       <PageHeader
         title="Cases"
         description="记录交易发生前后连续的观察、判断、计划和复盘"
-        actions={<div className="flex items-center gap-2"><ManageCaseTagsDialog /><CreateCaseDialog /></div>}
+        actions={<div className="flex items-center gap-2"><ManageCaseTagsDialog /><CreateCaseDialog accounts={libraryAccounts} periods={libraryPeriods} /></div>}
       />
 
       <div className="flex flex-wrap items-center gap-2">
         <Select
-          items={[{ value: ALL, label: '全部账户' }, ...accounts.map((account) => ({ value: account.id, label: account.name }))]}
+          items={[{ value: ALL, label: '全部账户' }, ...libraryAccounts.map((account) => ({ value: account.id, label: account.name }))]}
           value={accountId}
           onValueChange={(value) => {
             setAccountId(value as string)
@@ -81,7 +85,7 @@ export default function CasesPage() {
           }}
         >
           <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
-          <SelectContent><SelectGroup><SelectItem value={ALL}>全部账户</SelectItem>{accounts.map((account) => <SelectItem key={account.id} value={account.id}>{account.name}</SelectItem>)}</SelectGroup></SelectContent>
+          <SelectContent><SelectGroup><SelectItem value={ALL}>全部账户</SelectItem>{libraryAccounts.map((account) => <SelectItem key={account.id} value={account.id}>{account.name}</SelectItem>)}</SelectGroup></SelectContent>
         </Select>
         <Select
           items={[{ value: ALL, label: '全部 Period' }, ...periodOptions.map((period) => ({ value: period.id, label: period.name }))]}
@@ -144,6 +148,8 @@ export default function CasesPage() {
 
       {accounts.length === 0 || periods.length === 0 ? (
         <Card><CardContent className="py-10 text-center text-sm text-muted-foreground">创建 Case 前需要先建立 Account 和 Period。</CardContent></Card>
+      ) : libraryAccounts.length === 0 ? (
+        <Card><CardContent className="py-10 text-center text-sm text-muted-foreground">在账户详情中开启「纳入案例库」后，可在这里查看 Case。</CardContent></Card>
       ) : filtered.length === 0 ? (
         <Card><CardContent className="py-10 text-center text-sm text-muted-foreground">当前筛选下没有 Case。</CardContent></Card>
       ) : (

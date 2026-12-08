@@ -1,8 +1,11 @@
 mod ai;
 mod api;
+mod backup;
 mod db;
 mod diagnostics;
 mod paths;
+mod tray;
+mod webdav;
 
 use std::{
     fs,
@@ -12,11 +15,7 @@ use std::{
 use base64::{engine::general_purpose, Engine as _};
 use serde_json::{json, Value};
 use serde::Serialize;
-use tauri::{
-    menu::{Menu, MenuItem},
-    tray::TrayIconBuilder,
-    AppHandle, Emitter, Manager, State, WindowEvent,
-};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 #[tauri::command]
 fn app_ready() -> &'static str {
@@ -1711,9 +1710,16 @@ fn persist_batch_splits(
     client_request_id: &str,
     now: u64,
 ) -> Result<(Vec<Value>, bool), String> {
-    // 重验首段存在性——并发同 rid（重试撞上慢请求）直接读回
-    if let Some(replayed) = collect_batch_replay(conn, client_request_id)? {
-        return Ok((replayed, false));
+    // 重验首段存在性——并发同 rid（重试撞上慢请求）直接读回；
+    // 首段已被删除则拒绝：upsert 会复活已删卡而级联子数据不恢复
+    match collect_batch_replay(conn, client_request_id)? {
+        BatchReplay::Alive(replayed) => return Ok((replayed, false)),
+        BatchReplay::Deleted => {
+            return Err(format!(
+                "clientRequestId {client_request_id} already exists (soft-deleted); use a new id"
+            ));
+        }
+        BatchReplay::None => {}
     }
     // 无锁 AI 窗口最长数分钟：落库前复核 Case 仍存活，别把新卡写进已删 Case
     // 成为前端看不见的活跃孤儿行
@@ -1779,7 +1785,15 @@ pub(crate) async fn run_batch_split(
         {
             return Err("invalid clientRequestId: use 1-48 characters of letters, digits, '-' or '_'".to_string());
         }
-        if let Some(replayed) = collect_batch_replay(&conn, client_request_id)? {
+        if let Some(replayed) = match collect_batch_replay(&conn, client_request_id)? {
+            BatchReplay::Alive(replayed) => Some(replayed),
+            BatchReplay::Deleted => {
+                return Err(format!(
+                    "clientRequestId {client_request_id} already exists (soft-deleted); use a new id"
+                ));
+            }
+            BatchReplay::None => None,
+        } {
             // 同 id 不同原文 → 与 POST /cards 的 409 immutable 语义对齐
             let first_text = replayed[0]
                 .get("rawText")
@@ -1917,22 +1931,33 @@ pub(crate) fn run_batch_create(
 }
 
 /// 幂等重放收集：{rid}-0 存在 → 依序收集 {rid}-{i} 直到断档。
+enum BatchReplay {
+    None,
+    /// 该 clientRequestId 首段已存在且存活：原样读回（幂等重放）
+    Alive(Vec<Value>),
+    /// 首段存在但已被软删：重放会经 upsert 复活已删卡片（附件级联不恢复），拒绝
+    Deleted,
+}
+
 fn collect_batch_replay(
     conn: &rusqlite::Connection,
     client_request_id: &str,
-) -> Result<Option<Vec<Value>>, String> {
+) -> Result<BatchReplay, String> {
     let first_id = format!("{client_request_id}-0");
-    let Some(first) = db::read_record_by_id(conn, "caseCards", &first_id)? else {
-        return Ok(None);
-    };
-    let mut replayed = vec![first];
-    for index in 1.. {
-        match db::read_record_by_id(conn, "caseCards", &format!("{client_request_id}-{index}"))? {
-            Some(card) => replayed.push(card),
-            None => break,
+    if let Some(first) = db::read_record_by_id(conn, "caseCards", &first_id)? {
+        let mut replayed = vec![first];
+        for index in 1.. {
+            match db::read_record_by_id(conn, "caseCards", &format!("{client_request_id}-{index}"))? {
+                Some(card) => replayed.push(card),
+                None => break,
+            }
         }
+        return Ok(BatchReplay::Alive(replayed));
     }
-    Ok(Some(replayed))
+    if db::record_exists_with_deleted(conn, "caseCards", &first_id)? {
+        return Ok(BatchReplay::Deleted);
+    }
+    Ok(BatchReplay::None)
 }
 
 /// AI 重拆已有卡片（0.3.4；0.3.6 起拆成预览/应用两步）：复盘时发现一张卡里挤了
@@ -2077,9 +2102,11 @@ fn persist_resplit(
     let entry_decision = original.get("entryDecision").and_then(Value::as_str);
     db::soft_delete_case_card(conn, card_id)?;
 
-    // 首段无锚点时继承原卡 barRef：拆分不改变「这段话开始于哪根 K 线」
+    // 首段无锚点时继承原卡 barRef：拆分不改变「这段话开始于哪根 K 线」。
+    // 继承前复核 1–1440：原卡 barRef 可能经通用 save_record 绕过校验写入了
+    // 越界值，as i64 直接透传会把非法值洗进新卡
     if splits[0].bar_ref.is_none() {
-        if let Some(bar) = original.get("barRef").and_then(Value::as_u64) {
+        if let Some(bar) = original.get("barRef").and_then(Value::as_u64).filter(|bar| (1..=1440).contains(bar)) {
             splits[0].bar_ref = Some(bar as i64);
         }
     }
@@ -2293,11 +2320,11 @@ pub(crate) fn batch_split_endpoint(
     now: u64,
 ) -> api::ApiOutcome {
     if !api::authorized(token, auth) {
-        return api::ApiOutcome { status: 401, body: json!("missing or invalid bearer token"), data_changed: false };
+        return api::ApiOutcome { status: 401, body: json!({ "error": "missing or invalid bearer token" }), data_changed: false };
     }
     let parsed: Value = match serde_json::from_slice(body) {
         Ok(value) => value,
-        Err(_) => return api::ApiOutcome { status: 400, body: json!("invalid JSON body"), data_changed: false },
+        Err(_) => return api::ApiOutcome { status: 400, body: json!({ "error": "invalid JSON body" }), data_changed: false },
     };
     let path = url.split('?').next().unwrap_or("").trim_matches('/');
     // api/v1/cases/{caseId}/cards/batch-split
@@ -2357,11 +2384,11 @@ pub(crate) fn split_preview_endpoint(
 ) -> api::ApiOutcome {
     let _ = now;
     if !api::authorized(token, auth) {
-        return api::ApiOutcome { status: 401, body: json!("missing or invalid bearer token"), data_changed: false };
+        return api::ApiOutcome { status: 401, body: json!({ "error": "missing or invalid bearer token" }), data_changed: false };
     }
     let parsed: Value = match serde_json::from_slice(body) {
         Ok(value) => value,
-        Err(_) => return api::ApiOutcome { status: 400, body: json!("invalid JSON body"), data_changed: false },
+        Err(_) => return api::ApiOutcome { status: 400, body: json!({ "error": "invalid JSON body" }), data_changed: false },
     };
     let path = url.split('?').next().unwrap_or("").trim_matches('/');
     // api/v1/cases/{caseId}/cards/split-preview
@@ -2408,11 +2435,11 @@ pub(crate) fn batch_create_endpoint(
     now: u64,
 ) -> api::ApiOutcome {
     if !api::authorized(token, auth) {
-        return api::ApiOutcome { status: 401, body: json!("missing or invalid bearer token"), data_changed: false };
+        return api::ApiOutcome { status: 401, body: json!({ "error": "missing or invalid bearer token" }), data_changed: false };
     }
     let parsed: Value = match serde_json::from_slice(body) {
         Ok(value) => value,
-        Err(_) => return api::ApiOutcome { status: 400, body: json!("invalid JSON body"), data_changed: false },
+        Err(_) => return api::ApiOutcome { status: 400, body: json!({ "error": "invalid JSON body" }), data_changed: false },
     };
     let path = url.split('?').next().unwrap_or("").trim_matches('/');
     // api/v1/cases/{caseId}/cards/batch-create
@@ -2568,16 +2595,23 @@ pub fn run() {
     diagnostics::install_panic_hook();
     diagnostics::write_temp("Cairn process starting");
 
+    #[cfg(target_os = "linux")]
+    if gtk::init().is_ok() {
+        if let Some(screen) = gtk::gdk::Screen::default() {
+            // WebKitGTK 2.54 feeds GDK's unset DPI (-1) into page layout.
+            let dpi = screen.resolution();
+            if !dpi.is_finite() || dpi <= 0.0 {
+                screen.set_resolution(96.0);
+            }
+        }
+    }
+
     tauri::Builder::default()
         // 单实例（须最先注册）：主窗口关到托盘后再点 exe 若无此插件会拉起第二个
         // 进程——两个实例各持全量快照整记录 upsert，互相静默软删对方的写入
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             diagnostics::app_log(app, "second instance blocked; focusing existing window".to_string());
-            if let Some(window) = tauri::Manager::get_webview_window(app, "main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            tray::show_main_window(app);
         }))
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -2590,7 +2624,7 @@ pub fn run() {
             })?;
             diagnostics::app_log(app.handle(), "db init ok");
             app.manage(db);
-            setup_tray(app).map_err(|err| {
+            tray::setup(app).map_err(|err| {
                 diagnostics::app_log(app.handle(), format!("tray setup failed: {err}"));
                 err
             })?;
@@ -2598,6 +2632,8 @@ pub fn run() {
             app.manage(api::init_state(app.handle()));
             api::start_server(app.handle().clone());
             ai::refresh_proxy(app.handle());
+            app.manage(webdav::WebDav::default());
+            webdav::start(app.handle().clone());
             diagnostics::app_log(app.handle(), "local api server thread spawned");
             Ok(())
         })
@@ -2620,6 +2656,11 @@ pub fn run() {
             replace_collection,
             restore_state,
             export_backup,
+            webdav::get_webdav_settings,
+            webdav::save_webdav_settings,
+            webdav::list_webdav_backups,
+            webdav::upload_webdav_backup,
+            webdav::restore_webdav_backup,
             frontend_log,
             read_logs,
             clear_logs,
@@ -2734,36 +2775,5 @@ fn ensure_safe_relative_path(value: &str) -> Result<(), String> {
             return Err("attachment path contains unsafe components".to_string());
         }
     }
-    Ok(())
-}
-
-fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "打开 Cairn", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &quit])?;
-
-    let mut tray = TrayIconBuilder::new()
-        .tooltip("Cairn")
-        .menu(&menu)
-        .show_menu_on_left_click(true)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "open" => {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-            }
-            "quit" => app.exit(0),
-            _ => {}
-        });
-
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
-    } else {
-        diagnostics::app_log(app.handle(), "default window icon missing for tray");
-    }
-
-    tray.build(app)?;
-
     Ok(())
 }

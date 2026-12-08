@@ -26,6 +26,8 @@ export interface TimelineRow {
 }
 
 function pct(time: number, window: TimeRange): number {
+  // 退化窗口（start === end，如单数据点）除零会产生 NaN% 的样式值
+  if (window.end <= window.start) return 0
   return ((time - window.start) / (window.end - window.start)) * 100
 }
 

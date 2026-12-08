@@ -48,6 +48,8 @@ function CaseTagRow({ tag }: { tag: CaseTagDef }) {
 
   function commitName() {
     if (!normalizedName || duplicate) {
+      // 撞名静默回弹会让用户以为改名成功——与 manage-tags-dialog 同文案提示
+      if (duplicate) toast.warning('已存在同名标签，未保存这次修改')
       setName(tag.name)
       return
     }

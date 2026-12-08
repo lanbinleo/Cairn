@@ -1,6 +1,6 @@
 'use client'
 
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 import { AttachmentImage } from '@/components/attachment-image'
@@ -42,6 +42,12 @@ export function MentionTextarea({ id, rows, value, onChange, noteId }: MentionTe
   const [activeQuery, setActiveQuery] = useState<{ query: string; start: number; end: number } | null>(null)
   const [activeIndex, setActiveIndex] = useState(0)
   const [popupRect, setPopupRect] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null)
+  /** await 之后的最新 trades：闭包捕获的是弹层打开时的快照，插图落盘期间
+   * 的并发更新会拿旧 referenceImages 互相覆盖 */
+  const tradesRef = useRef(trades)
+  useEffect(() => {
+    tradesRef.current = trades
+  }, [trades])
 
   const suggestions = useMemo<Suggestion[]>(() => {
     if (!activeQuery) return []
@@ -106,19 +112,30 @@ export function MentionTextarea({ id, rows, value, onChange, noteId }: MentionTe
           fileName: `trade-${String(trade.seq).padStart(3, '0')}-image-${item.imageIndex + 1}.png`,
           contentDataUrl: item.imageRef,
         })
-        const nextImages = [...trade.referenceImages]
+        // 附件落盘期间 store 可能已更新：经 ref 取最新 referenceImages，
+        // 避免两次并发插图各自基于旧快照互相覆盖
+        const latest = tradesRef.current.find((candidate) => candidate.id === trade.id) ?? trade
+        const nextImages = [...latest.referenceImages]
         nextImages[item.imageIndex] = attachment.id
         updateTrade(trade.id, { referenceImages: nextImages })
         token = `[[image:${attachment.id}]]`
       }
     }
-    const next = `${value.slice(0, activeQuery.start)}${token}${value.slice(activeQuery.end)}`
+    // 插入位置以输入框此刻的内容为准（await 期间用户可能继续输入）；
+    // 光标处的 @查询不在了就退化为原地插入——不管哪种都不覆盖用户敲的字
+    const el = textareaRef.current
+    const current = el?.value ?? value
+    const caret = el?.selectionStart ?? activeQuery.end
+    const span = el ? mentionQuery(current, caret) : activeQuery
+    const start = span?.start ?? caret
+    const end = span?.end ?? caret
+    const next = `${current.slice(0, start)}${token}${current.slice(end)}`
     onChange(next)
     setActiveQuery(null)
     requestAnimationFrame(() => {
-      const caret = activeQuery.start + token.length
-      textareaRef.current?.focus()
-      textareaRef.current?.setSelectionRange(caret, caret)
+      const elNow = textareaRef.current
+      elNow?.focus()
+      elNow?.setSelectionRange(start + token.length, start + token.length)
     })
   }
 
@@ -190,6 +207,7 @@ export function MentionTextarea({ id, rows, value, onChange, noteId }: MentionTe
           }
         }}
         onPaste={(event) => {
+          const pastedValue = event.currentTarget.value
           const start = event.currentTarget.selectionStart
           const end = event.currentTarget.selectionEnd
           void readPastedImage(event).then((dataUrl) => {
@@ -201,7 +219,17 @@ export function MentionTextarea({ id, rows, value, onChange, noteId }: MentionTe
               fileName: `note-${noteId}-image.png`,
               contentDataUrl: dataUrl,
             }).then((attachment) => {
-              onChange(insertAtCursor(value, `[[image:${attachment.id}]]`, start, end))
+              // 附件落盘期间用户可能继续输入：输入框内容没变才按粘贴时的选区插入，
+              // 变了就插到当前光标处——不能拿粘贴瞬间的旧全文覆盖这段时间敲的字
+              const current = textareaRef.current
+              if (!current) return
+              const token = `[[image:${attachment.id}]]`
+              if (current.value === pastedValue) {
+                onChange(insertAtCursor(pastedValue, token, start, end))
+              } else {
+                const caret = current.selectionStart ?? current.value.length
+                onChange(insertAtCursor(current.value, token, caret, caret))
+              }
             })
           })
         }}

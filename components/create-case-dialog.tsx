@@ -19,21 +19,21 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { CASE_PROVENANCE_OPTIONS } from '@/lib/cases'
 import { useCairn } from '@/lib/store'
-import type { CaseProvenance } from '@/lib/types'
+import type { Account, CaseProvenance, Period } from '@/lib/types'
 
-export function CreateCaseDialog() {
+export function CreateCaseDialog({ accounts, periods }: { accounts: Account[]; periods: Period[] }) {
   const navigate = useNavigate()
-  const { accounts, periods, createCase } = useCairn()
+  const { createCase } = useCairn()
   const [open, setOpen] = useState(false)
   const [accountId, setAccountId] = useState(accounts[0]?.id ?? '')
   const periodOptions = useMemo(() => periods.filter((period) => period.accountId === accountId), [accountId, periods])
   const [periodId, setPeriodId] = useState(periodOptions[0]?.id ?? '')
   const [title, setTitle] = useState('')
   const [provenance, setProvenance] = useState<CaseProvenance>('forward')
-  const canCreate = Boolean(accountId && periodId)
+  const canCreate = accounts.some((account) => account.id === accountId) && periodOptions.some((period) => period.id === periodId)
 
   useEffect(() => {
-    if (!accountId && accounts[0]) setAccountId(accounts[0].id)
+    if (!accounts.some((account) => account.id === accountId)) setAccountId(accounts[0]?.id ?? '')
   }, [accountId, accounts])
 
   useEffect(() => {

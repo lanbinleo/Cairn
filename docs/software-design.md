@@ -18,9 +18,10 @@ The workflow is:
 
 - Frontend: React, Vite, TypeScript.
 - Desktop runtime: Tauri 2.
+- Left-clicking the tray icon reveals or focuses the main window. The tray menu also provides open and quit. Linux primary-click activation requires a StatusNotifierItem host.
 - Native layer: Rust commands for SQLite, backup, tray, diagnostics, and packaging.
 - Storage: local SQLite under the Tauri app data directory.
-- Cloud: no runtime dependency. Future cloud sync is backup/restore only, not realtime multi-device sync.
+- Cloud: optional WebDAV backups with explicit cross-device restore. Local journaling works offline.
 
 ## Design Principles
 
@@ -56,6 +57,8 @@ Shared:
 ### Account
 
 An Account is a trading environment or ledger, not necessarily a broker account. It contains initial balance, currency, `kind` (`backtest` or `live`), optional fee rates `takerFeePct` / `makerFeePct` (percentage numbers: `0.05` = 0.05%; missing or 0 = no fee, see Metrics), and `feesDisabled` (0.3.7) — a temporary switch that returns stats to gross while keeping the rate config (toggle in the collapsed 手续费 section on the account detail page).
+
+Account detail has two independent switches. Missing values default to enabled. `includeInCaseLibrary` controls the Cases list, its filters, and its creation dialog. `includeInPnlEvaluation` controls the dashboard totals, equity curves, and recent activity. Both apply to historical and future records. Account, Period, and Trade detail retain their ledger values and Case bindings when the account is excluded.
 
 ### Period
 
@@ -138,6 +141,8 @@ Attachment records files related to trades, notes, or import batches. Current UI
 
 ## SQLite Storage
 
+The SQLite database and its attachments live under the Tauri app data directory. Cairn resolves it to `%APPDATA%\app.cairn.desktop` on Windows and `${XDG_DATA_HOME:-$HOME/.local/share}/app.cairn.desktop` on Linux by default. `CAIRN_DATA_DIR` overrides that location. See [Development Workflow](./development-workflow.md#local-data) for full-profile migration.
+
 The Rust layer stores app data in entity tables:
 
 - `accounts`
@@ -174,7 +179,7 @@ TradingView import supports:
 - TradingView trade numbers are preserved as source references, but overlapping TradingView pairs may share one Cairn Trade.
 - Partial exits become `scale-out`; the exit that closes the simulated position becomes `exit`.
 - Import preview warns when an exit has no matching simulated position or exits more quantity than the current simulated position.
-- UTC time parsing from Excel serials, ISO strings, Unix seconds, or Unix milliseconds.
+- Replay Trading uses the Trade History export for fills. The Orders export includes cancellations and Positions can be empty. Select the export’s UTC offset for zone-free trade times, including Chinese calendar text and Excel serials. Explicit ISO offsets and Unix timestamps are absolute. Chart timestamps keep their existing UTC interpretation.
 - Order type inference from order type + signal text.
 - Optional Commission / 手续费 / 佣金 column (0.3.7): per-row actual fee amounts become Execution `feeOverride`; a present-but-zero value counts as "no data" and falls back to account-rate estimation.
 - Source row preservation through `sourceRef`.
@@ -376,11 +381,11 @@ Cairn exports JSON backups containing a version, timestamp, backup kind, and ful
 
 Manual backups are written under the app data directory in `backups/`. Automatic backups are written to `backups/auto/`. The app creates one automatic backup the first time local state is loaded each local calendar day, and keeps the latest seven daily automatic backups. Automatic retention does not remove manual exports.
 
-Future backup sync should upload encrypted backup files only; it should not become realtime sync.
+WebDAV uses versioned archives of the active data, local attachments, and chart source files. Each remote directory keeps the five latest successful daily snapshots. Manual backups have separate names and retention. Restore validates the selected archive and saves a local recovery snapshot before replacing SQLite data. The archive and retention rules are documented in [Backup Format](./backup-format.md).
 
 ## Packaging
 
-The app is built with Tauri 2. Windows bundles are MSI and NSIS. macOS packaging remains a target; Linux can be built when convenient but is not a primary user target.
+The app is built with Tauri 2. Windows bundles are MSI and NSIS. macOS packaging remains a target. NixOS can build and run the local Linux executable using the repository's Nix shell. See [Development Workflow](./development-workflow.md#nixos).
 
 ## Historical References
 

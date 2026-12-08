@@ -4,13 +4,16 @@ import { useMemo, useState } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { EquityChart } from '@/components/equity-chart'
-import { useCairn } from '@/lib/store'
+import type { Account, Trade } from '@/lib/types'
 import { computeEquityCurve, computeMaxDrawdown } from '@/lib/metrics'
 import { feeRatesForAccount } from '@/lib/fee'
 import { fmtMoney, fmtPct } from '@/lib/format'
 
-export function EquitySection() {
-  const { accounts, trades } = useCairn()
+export function EquitySection({ accounts, trades, hasAccounts }: {
+  accounts: Account[]
+  trades: Trade[]
+  hasAccounts: boolean
+}) {
   const [accountId, setAccountId] = useState(accounts[0]?.id ?? '')
 
   const { curve, dd, account } = useMemo(() => {
@@ -36,7 +39,9 @@ export function EquitySection() {
       <Card>
         <CardHeader>
           <CardTitle>资金曲线</CardTitle>
-          <CardDescription>创建账户后，这里会显示资金曲线和回撤。</CardDescription>
+          <CardDescription>
+            {hasAccounts ? '在账户详情中开启「纳入总览 PnL 评估」后，可查看资金曲线和回撤。' : '创建账户后，这里会显示资金曲线和回撤。'}
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <EquityChart points={[]} />
@@ -64,7 +69,7 @@ export function EquitySection() {
             </span>
           </CardDescription>
         </div>
-        <Tabs value={accountId} onValueChange={setAccountId}>
+        <Tabs value={account.id} onValueChange={setAccountId}>
           <TabsList>
             {accounts.map((a) => (
               <TabsTrigger key={a.id} value={a.id}>

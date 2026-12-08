@@ -4,12 +4,12 @@ This document records the development and release flow for Cairn.
 
 ## Branch Model
 
-Use `master` as the current stable branch unless the repository is later renamed to `main`.
+Use `main` as the stable branch.
 
 Version work should happen on a version branch:
 
 ```powershell
-git switch master
+git switch main
 git pull
 git switch -c dev/0.1.1
 ```
@@ -22,7 +22,7 @@ git switch -c feat/auto-backup
 git switch -c docs/release-process
 ```
 
-Merge focused branches back into `dev/x.y.z`, then open a pull request from `dev/x.y.z` into `master` for the release.
+Merge focused branches back into `dev/x.y.z`, then open a pull request from `dev/x.y.z` into `main` for the release.
 
 ## Commit Style
 
@@ -39,6 +39,35 @@ Use Conventional Commits:
 
 Keep commits grouped by intent, such as visual assets, native storage behavior, documentation, and release metadata.
 
+## NixOS
+
+The flake provides Node.js, pnpm, Rust, GTK3, WebKitGTK 4.1, and the Ayatana tray library on x86_64 and aarch64 Linux. Enable the `nix-command` and `flakes` experimental features in Nix. From the repository root in a desktop session, run:
+
+```bash
+nix develop path:./nix
+pnpm install --frozen-lockfile
+pnpm tauri:dev
+```
+
+The flake lives in `nix/` so Nix can load the shell definition without copying the checkout or any local data snapshots into the Nix store.
+
+For a standalone local executable with the frontend bundled into it, build and run inside the same shell:
+
+```bash
+pnpm tauri build --no-bundle
+./src-tauri/target/release/cairn
+```
+
+From outside the shell you can launch it with `nix develop path:./nix --command ./src-tauri/target/release/cairn`. The shell supplies the dynamically loaded tray library and the GTK/GSettings schema directories needed by native file choosers. Desktop launchers should enter this shell as well.
+
+WebKitGTK 2.54 can miscalculate page layout and canvas size if GTK reports an unset font DPI. On Linux, Cairn initializes GTK and supplies 96 DPI when no valid value is available, before creating its WebView.
+
+Set `CAIRN_DATA_DIR` before launch to isolate the database, attachments, and configuration from your normal profile:
+
+```bash
+CAIRN_DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/Cairn/dev-profile" pnpm tauri:dev
+```
+
 ## Local Data
 
 Production app data is stored under the Tauri app data directory. On Windows this normally resolves under the current user's roaming app data directory for the app identifier:
@@ -46,6 +75,8 @@ Production app data is stored under the Tauri app data directory. On Windows thi
 ```text
 %APPDATA%\app.cairn.desktop
 ```
+
+On Linux it normally resolves to `${XDG_DATA_HOME:-$HOME/.local/share}/app.cairn.desktop`. On either platform, `CAIRN_DATA_DIR` overrides the data directory.
 
 Important files and folders:
 
@@ -56,12 +87,13 @@ Important files and folders:
 - `backups/*.json`
 - `backups/auto/cairn-auto-backup-YYYY-MM-DD.json`
 - `attachments/chart-data/*`
+- `ai-providers.json`, `ai-settings.json`, `api-config.json`, and `network-settings.json` when configured
 
 Imported chart source files are copied into `attachments/chart-data/`. The database stores import metadata and normalized candles, while the copied source file remains available for audit and re-parse checks.
 
 Codex-launched development builds can resolve the same Tauri app data directory through the Codex app container. Do not copy or delete production user data while the app is running.
 
-For isolated development, use:
+For isolated development on Windows, use:
 
 ```powershell
 pnpm tauri:dev:isolated
@@ -75,6 +107,19 @@ This sets `CAIRN_DATA_DIR` to:
 
 Use `powershell -ExecutionPolicy Bypass -File scripts/dev-isolated.ps1 -Reset` when the isolated profile should be cleared before launch.
 
+### Migrate a Windows profile to NixOS
+
+Quit Cairn on both systems, including its tray process. Mount the Windows drive for reading, then point the migration script at the Windows **Roaming** data directory. Replace the mount path and Windows username as needed.
+
+```bash
+nix develop path:./nix --command bash scripts/migrate-windows-profile.sh \
+  "/mnt/win-c/Users/<Windows user>/AppData/Roaming/app.cairn.desktop"
+```
+
+The script copies the database and any WAL sidecars with the attachments, backups, and settings. It checkpoints and verifies the copy before moving it into the Linux data directory. It leaves the Windows profile intact and refuses to replace an existing destination. The copied settings can include the AI provider keys and the local API token, so the Linux profile is private to your account.
+
+The Windows WebView2 profile under `%LOCALAPPDATA%` contains browser-level preferences such as trade filter presets. Those preferences stay in Windows. Also review Settings → 网络 if the copied configuration uses a Windows-specific proxy. After launch, spot-check the trades, notes, and chart attachments.
+
 ## Automatic Backups
 
 Cairn creates one automatic backup the first time local state is loaded each local calendar day. Automatic backups are JSON snapshots stored in:
@@ -84,6 +129,8 @@ backups/auto/
 ```
 
 The app keeps the latest seven daily automatic backups and removes older automatic backups. Manual exports remain in `backups/` and are not pruned by the automatic retention task.
+
+Optional WebDAV backups use HTTPS and follow the outbound proxy setting by default. The WebDAV settings can select a direct connection for this server. The desktop process checks at startup and hourly while automatic backups are enabled. Failures retry after 15 minutes. Credentials live in the local app profile in `webdav-settings.json` and are excluded from archives. The cloud archive layout and cleanup behavior are in [Backup Format](./backup-format.md).
 
 ## Version Surfaces
 
@@ -159,8 +206,10 @@ The app ships with the Tauri updater: Settings → 关于 → 检查更新 pulls
    - `src-tauri/target/release/bundle/latest.json` when installer build is requested (upload with the release for in-app updates)
 7. Review the final diff.
 8. Commit release changes with a Conventional Commits message.
-9. Push the version branch and open a pull request into `master`.
-10. After merge, create an annotated tag from `master`, for example `v0.1.1`.
+9. Push the version branch and open a pull request into `main`.
+10. After merge, create an annotated tag from `main`, for example `v0.1.1`.
+
+For a build from Linux, the Windows release workflow runs the checks and packages the NSIS and MSI installers on a Windows runner. Download the artifact for the reviewed release commit and sign the installers locally with the existing updater key. Publish the NSIS signature in the same Windows update manifest described above. The NixOS x86_64 bundle includes the executable, the pinned nix/ flake and a launcher that enters its shell.
 
 ## Definition of Done
 

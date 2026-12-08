@@ -12,7 +12,7 @@ export function PnlText({
 }) {
   const tone = value > 0.005 ? 'text-profit' : value < -0.005 ? 'text-loss' : 'text-muted-foreground'
   return (
-    <span className={cn('font-mono tabular-nums', tone, className)}>{fmtSignedMoney(value, currency)}</span>
+    <span className={cn('font-mono proportional-nums', tone, className)}>{fmtSignedMoney(value, currency)}</span>
   )
 }
 

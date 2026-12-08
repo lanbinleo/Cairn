@@ -128,3 +128,22 @@ describe('binding-suggestions 候选池排序', () => {
     expect(candidates[0]?.id).toBe('tr-strong')
   })
 })
+
+describe('binding-suggestions AI 上下文的成交事实', () => {
+  it('持仓中 Trade 不输出「平仓 @ 0」，数字经 fmtNum/fmtQty 格式化', () => {
+    const openTrade = tradeFixture('tr-open', 50, {
+      status: 'open',
+      executions: [tradeFixture('tr-open', 50).executions[0]],
+    })
+    const { context } = bindingContextForCase(
+      caseFixture('case-q'),
+      [cardFixture('case-q-entry', 'case-q', 'entry', RECORD_DAY, { barRef: 70 })],
+      [openTrade],
+      [],
+    )
+    expect(context).toContain('持仓中')
+    expect(context).not.toContain('平仓 @')
+    expect(context).toMatch(/开仓 .+ @ 90805\.54 ×1\.65/)
+    expect(context).toContain('初始止损 90966.12')
+  })
+})

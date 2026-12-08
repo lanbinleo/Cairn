@@ -689,7 +689,16 @@ export function CaseCardTimeline({ cards, showMoveToCase = true, showBatchAnalyz
                     value={segment.barRef ?? ''}
                     onChange={(event) => {
                       const raw = event.target.value
-                      updateResplitSegment(index, { barRef: raw === '' ? null : Number(raw) })
+                      // 与其余 BAR 入口同口径：空清除、整数 1–1440 之外视为无效清空，
+                      // 不把非法值透传给后端（整次重拆会报错失败）
+                      if (raw === '') {
+                        updateResplitSegment(index, { barRef: null })
+                        return
+                      }
+                      const parsed = Number(raw)
+                      updateResplitSegment(index, {
+                        barRef: Number.isInteger(parsed) && parsed >= 1 && parsed <= MAX_BAR_NUMBER ? parsed : null,
+                      })
                     }}
                   />
                   <Button variant="ghost" size="sm" className="h-8 text-muted-foreground" disabled={index === 0} onClick={() => mergeResplitSegment(index)}>
